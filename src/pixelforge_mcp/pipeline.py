@@ -1,154 +1,134 @@
-"""게임 픽셀아트 에셋 파이프라인 — 순수 PIL 함수 (MCP 비의존, 단위 테스트 대상).
+"""게임 픽셀아트 에셋 파이프라인 — 순수 함수 (MCP 비의존, 단위 테스트 대상).
 
-AI 생성 일러스트를 인게임 도트 스프라이트로 바꾸는 반복 작업을 함수로 코드화한 것.
-설계 의도: server.py 의 MCP 툴은 이 함수들의 얇은 래퍼일 뿐이라, 파이프라인 로직을
-MCP 런타임 없이 직접 테스트/실행할 수 있다.
+AI 생성 일러스트를 인게임 도트 스프라이트로 바꾸는 반복 작업을 코드화한 것.
+색 공간/리샘플링 코어는 color.py, 큐레이션 팔레트는 palettes.py 에 있다.
+server.py 의 MCP 툴은 이 함수들의 얇은 래퍼다.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from PIL import Image, ImageFilter
+import numpy as np
+from PIL import Image
+
+from . import color, palettes
 
 
-def _load_rgba(path: str | Path) -> Image.Image:
-    """이미지를 RGBA 로 로드."""
-    img = Image.open(path)
-    return img.convert("RGBA")
+def _load(path: str | Path) -> Image.Image:
+    return Image.open(path).convert("RGBA")
 
 
 def autocrop(src: str | Path, dst: str | Path, padding: int = 0) -> dict:
-    """투명 여백을 잘라낸다. 알파 채널의 bounding box 기준.
-
-    AI 생성물은 캔버스 가운데 작게 박혀 나오는 경우가 많아, 픽셀화 전에
-    피사체만 남기지 않으면 해상도가 낭비된다.
-    """
-    img = _load_rgba(src)
-    alpha = img.getchannel("A")
-    bbox = alpha.getbbox()
+    """투명 여백을 잘라 피사체만 남긴다(알파 bbox 기준)."""
+    img = _load(src)
+    bbox = img.getchannel("A").getbbox()
     if bbox is None:
-        # 완전 투명 — 원본 그대로 저장
         img.save(dst)
         return {"cropped": False, "size": img.size, "output": str(dst)}
-
     left, top, right, bottom = bbox
     if padding:
-        left = max(0, left - padding)
-        top = max(0, top - padding)
-        right = min(img.width, right + padding)
-        bottom = min(img.height, bottom + padding)
-
+        left, top = max(0, left - padding), max(0, top - padding)
+        right, bottom = min(img.width, right + padding), min(img.height, bottom + padding)
     out = img.crop((left, top, right, bottom))
     out.save(dst)
     return {"cropped": True, "size": out.size, "output": str(dst)}
 
 
 def remove_background_floodfill(
-    src: str | Path,
-    dst: str | Path,
-    tolerance: int = 42,
-    blur: float = 1.2,
+    src: str | Path, dst: str | Path, tolerance: int = 42, feather: float = 0.6
 ) -> dict:
-    """네 모서리에서 시작하는 flood fill 로 배경을 투명화한다.
+    """네 모서리 flood fill 로 단색/오프화이트 배경을 투명화(배경제거 모델 폴백).
 
-    배경제거 전용 모델/MCP 가 실패하거나 없을 때의 신뢰 가능한 PIL 폴백.
-    오프화이트/단색 배경의 AI 일러스트에 특히 잘 맞는다. 모서리 색과
-    tolerance 안에 드는 연결 영역을 알파 0 으로 만든다.
+    벡터화된 반복 팽창 방식: 모서리 시드에서 tolerance 안의 연결 영역을 넓혀간다.
     """
-    from collections import deque
+    img = _load(src)
+    arr = np.asarray(img).astype(np.int16)
+    rgb = arr[..., :3]
+    h, w = rgb.shape[:2]
 
-    img = _load_rgba(src)
-    w, h = img.size
-    px = img.load()
+    seeds_xy = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+    bg = np.zeros((h, w), dtype=bool)
+    for sx, sy in seeds_xy:
+        ref = rgb[sy, sx]
+        similar = (np.abs(rgb - ref).max(axis=2) <= tolerance)
+        # ref 시드에서 연결된 영역만: 반복 팽창 ∩ similar
+        region = np.zeros((h, w), dtype=bool)
+        region[sy, sx] = True
+        while True:
+            grown = color._dilate(region, diagonal=False) & similar
+            if grown.sum() == region.sum():
+                break
+            region = grown
+        bg |= region
 
-    def close(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
-        return all(abs(a[i] - b[i]) <= tolerance for i in range(3))
-
-    seeds = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
-    transparent = [[False] * w for _ in range(h)]
-    q: deque[tuple[int, int]] = deque()
-
-    for sx, sy in seeds:
-        bg = px[sx, sy][:3]
-        if not transparent[sy][sx]:
-            transparent[sy][sx] = True
-            q.append((sx, sy, bg))  # type: ignore[arg-type]
-
-        while q:
-            x, y, ref = q.popleft()  # type: ignore[misc]
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                nx, ny = x + dx, y + dy
-                if 0 <= nx < w and 0 <= ny < h and not transparent[ny][nx]:
-                    if close(px[nx, ny][:3], ref):
-                        transparent[ny][nx] = True
-                        q.append((nx, ny, ref))  # type: ignore[arg-type]
-
-    alpha = img.getchannel("A")
-    alpha_px = alpha.load()
-    cleared = 0
-    for y in range(h):
-        for x in range(w):
-            if transparent[y][x]:
-                alpha_px[x, y] = 0
-                cleared += 1
-
-    if blur:
-        alpha = alpha.filter(ImageFilter.GaussianBlur(blur))
-    img.putalpha(alpha)
-    img.save(dst)
-    return {
-        "output": str(dst),
-        "cleared_pixels": cleared,
-        "total_pixels": w * h,
-    }
+    out = arr.astype(np.uint8).copy()
+    a = out[..., 3].astype(np.float32)
+    a[bg] = 0.0
+    if feather:
+        edge = color._dilate(bg, diagonal=True) & ~bg
+        a[edge] *= 1.0 - min(max(feather, 0.0), 1.0)
+    out[..., 3] = a.astype(np.uint8)
+    Image.fromarray(out, "RGBA").save(dst)
+    return {"output": str(dst), "cleared_pixels": int(bg.sum()), "total_pixels": w * h}
 
 
 def pixelize(
     src: str | Path,
     dst: str | Path,
     target_height: int = 64,
-    colors: int = 32,
+    colors: int = 24,
     dither: bool = False,
+    outline: bool = False,
+    outline_width: int = 1,
+    clean: bool = True,
+    snap_palette: str | None = None,
+    upscale: int = 1,
 ) -> dict:
-    """일러스트를 크리스피 도트 스프라이트로 변환.
+    """일러스트를 고품질 도트 스프라이트로 변환.
 
-    핵심 레시피(실전 검증): autocrop → LANCZOS 다운샘플 → FASTOCTREE 팔레트
-    양자화 → 하드 알파 보존. 업스케일은 호출측이 nearest 로 하면 된다.
+    파이프라인: autocrop → 감마보정 선형광 다운스케일 → 팔레트 양자화 또는
+    고정 팔레트 스냅 → 하드 알파 → (옵션) 고립픽셀 정리 / 아웃라인 / nearest 업스케일.
     """
-    img = _load_rgba(src)
-
-    # autocrop (인메모리)
+    img = _load(src)
     bbox = img.getchannel("A").getbbox()
     if bbox:
         img = img.crop(bbox)
 
     w, h = img.size
-    if h == 0:
+    if h == 0 or w == 0:
         raise ValueError("빈 이미지")
-    scale = target_height / h
-    target_w = max(1, round(w * scale))
-    small = img.resize((target_w, target_height), Image.LANCZOS)
+    target_w = max(1, round(w * (target_height / h)))
 
-    # 알파 분리 후 RGB 만 양자화 (하드 알파 유지)
-    alpha = small.getchannel("A")
-    rgb = small.convert("RGB")
-    quant = rgb.quantize(
-        colors=colors,
-        method=Image.FASTOCTREE,
-        dither=Image.FLOYDSTEINBERG if dither else Image.NONE,
-    ).convert("RGB")
+    small = color.resize_linear_premult(img, (target_w, target_height))
+    small = color.hard_alpha(small, threshold=128)
 
-    out = quant.convert("RGBA")
-    # 알파 하드 컷 (반투명 가장자리 제거 → 도트 느낌)
-    hard = alpha.point(lambda a: 255 if a >= 128 else 0)
-    out.putalpha(hard)
-    out.save(dst)
+    if snap_palette:
+        pal = palettes.get_palette(snap_palette)
+        small = color.snap_to_palette(small, pal)
+        small = color.hard_alpha(small, 128)
+        used_colors = snap_palette
+    else:
+        small = color.quantize_rgb(small, colors=colors, dither=dither)
+        used_colors = colors
+
+    if clean:
+        small = color.remove_orphan_pixels(small, min_neighbors=1)
+    if outline:
+        small = color.add_outline(small, width=outline_width)
+    if upscale > 1:
+        small = small.resize(
+            (small.width * upscale, small.height * upscale), Image.NEAREST
+        )
+
+    small.save(dst)
     return {
         "output": str(dst),
-        "size": out.size,
-        "colors": colors,
-        "target_height": target_height,
+        "size": small.size,
+        "palette": used_colors,
+        "outline": outline,
+        "upscale": upscale,
     }
 
 
@@ -158,112 +138,138 @@ def pixelize_pair(
     dst0: str | Path,
     dst1: str | Path,
     target_height: int = 64,
-    colors: int = 32,
+    colors: int = 24,
+    outline: bool = False,
 ) -> dict:
-    """2프레임 애니메이션을 깜빡임 없이 함께 도트화.
+    """2프레임 애니를 공통 스케일·공유 팔레트로 함께 도트화(깜빡임 방지).
 
-    실전 교훈: 두 프레임을 따로 픽셀화하면 스케일·팔레트가 어긋나 깜빡인다.
-    해결책 — 두 프레임의 bbox 를 합쳐 공통 스케일을 잡고, frame0 의 팔레트를
-    frame1 에 공유해 양자화한다. idle/숨쉬기 같은 루프 애니에 필수.
+    두 프레임 bbox 를 합쳐 스케일을 통일하고, 합쳐서 단일 팔레트를 만들어
+    양쪽에 동일 적용한다. idle/숨쉬기 같은 루프 애니에 필수.
     """
-    img0 = _load_rgba(frame0)
-    img1 = _load_rgba(frame1)
-
-    b0 = img0.getchannel("A").getbbox()
-    b1 = img1.getchannel("A").getbbox()
+    img0, img1 = _load(frame0), _load(frame1)
+    b0, b1 = img0.getchannel("A").getbbox(), img1.getchannel("A").getbbox()
     if b0 and b1:
-        left = min(b0[0], b1[0])
-        top = min(b0[1], b1[1])
-        right = max(b0[2], b1[2])
-        bottom = max(b0[3], b1[3])
-        box = (left, top, right, bottom)
-        img0 = img0.crop(box)
-        img1 = img1.crop(box)
+        box = (min(b0[0], b1[0]), min(b0[1], b1[1]), max(b0[2], b1[2]), max(b0[3], b1[3]))
+        img0, img1 = img0.crop(box), img1.crop(box)
 
     w, h = img0.size
-    scale = target_height / h
-    target_w = max(1, round(w * scale))
+    tw = max(1, round(w * (target_height / h)))
+    s0 = color.hard_alpha(color.resize_linear_premult(img0, (tw, target_height)))
+    s1 = color.hard_alpha(color.resize_linear_premult(img1, (tw, target_height)))
 
-    def down(im: Image.Image) -> tuple[Image.Image, Image.Image]:
-        s = im.resize((target_w, target_height), Image.LANCZOS)
-        return s.convert("RGB"), s.getchannel("A")
+    # 두 프레임에서 함께 팔레트 추출 → 양쪽에 동일 스냅
+    combo = Image.new("RGBA", (tw * 2, target_height), (0, 0, 0, 0))
+    combo.alpha_composite(s0, (0, 0))
+    combo.alpha_composite(s1, (tw, 0))
+    shared = color.extract_palette(combo, colors)
+    q0 = color.hard_alpha(color.snap_to_palette(s0, shared))
+    q1 = color.hard_alpha(color.snap_to_palette(s1, shared))
+    q0, q1 = color.remove_orphan_pixels(q0), color.remove_orphan_pixels(q1)
+    if outline:
+        q0, q1 = color.add_outline(q0), color.add_outline(q1)
 
-    rgb0, a0 = down(img0)
-    rgb1, a1 = down(img1)
-
-    # frame0 으로 팔레트 생성 → frame1 에 동일 팔레트 적용 (공유 양자화)
-    pal = rgb0.quantize(colors=colors, method=Image.FASTOCTREE, dither=Image.NONE)
-    q0 = pal.convert("RGB")
-    q1 = rgb1.quantize(palette=pal, dither=Image.NONE).convert("RGB")
-
-    def finish(rgb: Image.Image, alpha: Image.Image, path: str | Path) -> None:
-        out = rgb.convert("RGBA")
-        out.putalpha(alpha.point(lambda a: 255 if a >= 128 else 0))
-        out.save(path)
-
-    finish(q0, a0, dst0)
-    finish(q1, a1, dst1)
-    return {
-        "outputs": [str(dst0), str(dst1)],
-        "size": (target_w, target_height),
-        "shared_palette": True,
-    }
+    q0.save(dst0)
+    q1.save(dst1)
+    return {"outputs": [str(dst0), str(dst1)], "size": q0.size, "shared_palette_colors": len(shared)}
 
 
 def build_spritesheet(
-    frames: list[str],
-    dst: str | Path,
-    columns: int = 0,
-    cell_padding: int = 0,
+    frames: list[str], dst: str | Path, columns: int = 0, cell_padding: int = 0, write_metadata: bool = True
 ) -> dict:
-    """여러 프레임을 격자 스프라이트시트 한 장으로 묶는다.
+    """여러 프레임을 균일 격자 스프라이트시트로 패킹 + JSON 메타데이터 생성.
 
-    셀 크기는 가장 큰 프레임 기준으로 통일하고, 각 프레임을 셀 안에서
-    중앙 정렬한다(엔진의 균일 셀 슬라이싱과 호환).
+    메타데이터(프레임별 좌표/크기)는 Godot·Unity 임포트에 그대로 쓸 수 있다.
     """
     if not frames:
         raise ValueError("프레임이 비어 있음")
-
-    imgs = [_load_rgba(f) for f in frames]
+    imgs = [_load(f) for f in frames]
     cell_w = max(i.width for i in imgs) + cell_padding * 2
     cell_h = max(i.height for i in imgs) + cell_padding * 2
-
     n = len(imgs)
     cols = columns if columns > 0 else n
     rows = (n + cols - 1) // cols
 
     sheet = Image.new("RGBA", (cell_w * cols, cell_h * rows), (0, 0, 0, 0))
+    meta_frames = []
     for idx, im in enumerate(imgs):
         r, c = divmod(idx, cols)
-        ox = c * cell_w + (cell_w - im.width) // 2
-        oy = r * cell_h + (cell_h - im.height) // 2
+        cx, cy = c * cell_w, r * cell_h
+        ox = cx + (cell_w - im.width) // 2
+        oy = cy + (cell_h - im.height) // 2
         sheet.alpha_composite(im, (ox, oy))
-
+        meta_frames.append({
+            "name": Path(frames[idx]).stem,
+            "cell": [cx, cy, cell_w, cell_h],
+            "rect": [ox, oy, im.width, im.height],
+        })
     sheet.save(dst)
+
+    meta = {
+        "image": Path(dst).name,
+        "cell": {"w": cell_w, "h": cell_h},
+        "grid": {"cols": cols, "rows": rows},
+        "frames": meta_frames,
+    }
+    meta_path = None
+    if write_metadata:
+        meta_path = str(Path(dst).with_suffix(".json"))
+        Path(meta_path).write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+
     return {
         "output": str(dst),
+        "metadata": meta_path,
         "frames": n,
-        "grid": {"cols": cols, "rows": rows},
-        "cell": {"w": cell_w, "h": cell_h},
+        "grid": meta["grid"],
+        "cell": meta["cell"],
         "sheet_size": sheet.size,
     }
 
 
-def quantize_palette(
-    src: str | Path,
-    dst: str | Path,
-    colors: int = 16,
-    dither: bool = False,
-) -> dict:
-    """해상도는 유지한 채 색 수만 줄인다(팔레트 통일/용량 절감용)."""
-    img = _load_rgba(src)
-    alpha = img.getchannel("A")
-    rgb = img.convert("RGB")
-    quant = rgb.quantize(
-        colors=colors,
-        method=Image.FASTOCTREE,
-        dither=Image.FLOYDSTEINBERG if dither else Image.NONE,
-    ).convert("RGBA")
-    quant.putalpha(alpha)
-    quant.save(dst)
+def quantize_palette(src: str | Path, dst: str | Path, colors: int = 16, dither: bool = False) -> dict:
+    """해상도 유지한 채 색 수만 줄인다(팔레트 통일/용량 절감)."""
+    img = _load(src)
+    out = color.quantize_rgb(img, colors=colors, dither=dither)
+    out.save(dst)
     return {"output": str(dst), "colors": colors, "size": img.size}
+
+
+def extract_palette(src: str | Path, colors: int = 16, swatch: str | Path | None = None) -> dict:
+    """이미지에서 대표 팔레트를 추출(헥스 리스트) + 옵션 스와치 PNG 저장."""
+    img = _load(src)
+    pal = color.extract_palette(img, colors)
+    hexes = ["%02X%02X%02X" % c for c in pal]
+    swatch_path = None
+    if swatch and pal:
+        sw = 32
+        strip = Image.new("RGBA", (sw * len(pal), sw), (0, 0, 0, 255))
+        for i, c in enumerate(pal):
+            for x in range(sw):
+                for y in range(sw):
+                    strip.putpixel((i * sw + x, y), (*c, 255))
+        strip.save(swatch)
+        swatch_path = str(swatch)
+    return {"colors": hexes, "count": len(hexes), "swatch": swatch_path}
+
+
+def snap_to_palette(src: str | Path, dst: str | Path, palette: str) -> dict:
+    """이미지를 큐레이션 팔레트(pico8/sweetie16/db16/edg32)로 스냅."""
+    img = _load(src)
+    pal = palettes.get_palette(palette)
+    out = color.snap_to_palette(img, pal)
+    out.save(dst)
+    return {"output": str(dst), "palette": palette, "colors": len(pal)}
+
+
+def batch_pixelize(src_dir: str | Path, dst_dir: str | Path, pattern: str = "*.png", **kwargs) -> dict:
+    """폴더 전체를 동일 설정으로 픽셀화(아트 일관성). pixelize 인자 그대로 전달."""
+    src_dir, dst_dir = Path(src_dir), Path(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for f in sorted(src_dir.glob(pattern)):
+        out = dst_dir / f.name
+        try:
+            r = pixelize(f, out, **kwargs)
+            results.append({"input": f.name, "size": r["size"]})
+        except Exception as e:  # noqa: BLE001
+            results.append({"input": f.name, "error": str(e)})
+    return {"processed": len(results), "output_dir": str(dst_dir), "items": results}

@@ -9,6 +9,7 @@ authors = [{ name = "Minseo Lee", email = "plug0915@gmail.com" }]
 keywords = ["mcp", "pixel-art", "game-art", "asset-pipeline", "automation", "tool-use"]
 dependencies = [
     "mcp>=1.2.0",
+    "numpy>=2.2.6",
     "pillow>=10.0.0",
 ]
 

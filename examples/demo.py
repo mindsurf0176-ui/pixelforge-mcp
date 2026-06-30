@@ -1,14 +1,16 @@
-"""엔드투엔드 데모: 합성 일러스트 → 배경제거 → 도트화 → 스프라이트시트.
+"""엔드투엔드 데모: 실제 AI 일러스트(1024px) → 인게임 도트 스프라이트.
 
 실행:
-    uv run python examples/demo.py
+    uv run python examples/demo.py [input.png] [input_frame1.png]
 
+인자 없으면 examples/sample/source*.png 를 사용한다.
 examples/sample/ 에 단계별 결과 + before/after 비교 스트립을 생성한다.
 """
 
+import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from pixelforge_mcp import pipeline
 
@@ -16,55 +18,65 @@ OUT = Path(__file__).parent / "sample"
 OUT.mkdir(exist_ok=True)
 
 
-def make_character(path: Path, hop: int = 0) -> None:
-    """흰 배경 위에 슬라임 캐릭터 한 마리(2프레임용 hop 오프셋)."""
-    img = Image.new("RGBA", (256, 256), (255, 255, 255, 255))
-    d = ImageDraw.Draw(img)
-    y = 150 - hop
-    # 몸통
-    d.ellipse((70, y - 70, 186, y + 30), fill=(80, 200, 120, 255))
-    # 하이라이트
-    d.ellipse((96, y - 56, 130, y - 26), fill=(170, 240, 190, 255))
-    # 눈
-    d.ellipse((104, y - 36, 120, y - 16), fill=(30, 40, 35, 255))
-    d.ellipse((140, y - 36, 156, y - 16), fill=(30, 40, 35, 255))
-    # 볼터치
-    d.ellipse((92, y - 14, 104, y - 4), fill=(245, 160, 175, 255))
-    d.ellipse((156, y - 14, 168, y - 4), fill=(245, 160, 175, 255))
-    img.save(path)
-
-
-def upscale_nearest(path: Path, factor: int = 6) -> Image.Image:
+def nearest_upscale(path: Path, factor: int) -> Image.Image:
     im = Image.open(path).convert("RGBA")
     return im.resize((im.width * factor, im.height * factor), Image.NEAREST)
 
 
+def label(text: str, w: int) -> Image.Image:
+    from PIL import ImageDraw
+    strip = Image.new("RGBA", (w, 22), (0, 0, 0, 0))
+    ImageDraw.Draw(strip).text((4, 4), text, fill=(70, 70, 80, 255))
+    return strip
+
+
 def main() -> None:
-    raw0 = OUT / "raw_frame0.png"
-    raw1 = OUT / "raw_frame1.png"
-    make_character(raw0, hop=0)
-    make_character(raw1, hop=14)  # 살짝 점프한 idle 프레임
+    args = sys.argv[1:]
+    src0 = Path(args[0]) if len(args) > 0 else OUT / "source0.png"
+    src1 = Path(args[1]) if len(args) > 1 else OUT / "source1.png"
 
-    cut0 = OUT / "cut_frame0.png"
-    cut1 = OUT / "cut_frame1.png"
-    print("배경제거:", pipeline.remove_background_floodfill(raw0, cut0, blur=0)["cleared_pixels"], "px")
-    pipeline.remove_background_floodfill(raw1, cut1, blur=0)
+    if not src0.exists():
+        print(f"입력 없음: {src0}. 경로를 인자로 주거나 examples/sample/source0.png 를 두세요.")
+        return
 
-    dot0 = OUT / "dot_frame0.png"
-    dot1 = OUT / "dot_frame1.png"
-    res = pipeline.pixelize_pair(cut0, cut1, dot0, dot1, target_height=48, colors=12)
-    print("페어 도트화:", res["size"], "공유팔레트:", res["shared_palette"])
+    th = 56  # 도트 높이
 
-    sheet = OUT / "spritesheet.png"
-    sres = pipeline.build_spritesheet([str(dot0), str(dot1)], sheet, columns=2, cell_padding=2)
-    print("스프라이트시트:", sres["sheet_size"], sres["grid"])
+    # 1) 단일 프레임: 팔레트 양자화 vs 아웃라인 vs 큐레이션 팔레트 스냅
+    dot_plain = OUT / "dot_plain.png"
+    dot_outline = OUT / "dot_outline.png"
+    dot_pico = OUT / "dot_pico8.png"
+    print("plain   :", pipeline.pixelize(src0, dot_plain, target_height=th, colors=24)["size"])
+    print("outline :", pipeline.pixelize(src0, dot_outline, target_height=th, colors=24, outline=True)["size"])
+    print("pico8   :", pipeline.pixelize(src0, dot_pico, target_height=th, snap_palette="pico8", outline=True)["palette"])
 
-    # before/after 비교 스트립 (원본 축소 vs 도트 nearest 업스케일)
-    before = Image.open(raw0).convert("RGBA").resize((288, 288), Image.LANCZOS)
-    after = upscale_nearest(dot0, factor=6)
-    strip = Image.new("RGBA", (before.width + after.width + 24, max(before.height, after.height)), (245, 245, 248, 255))
-    strip.alpha_composite(before, (0, (strip.height - before.height) // 2))
-    strip.alpha_composite(after, (before.width + 24, (strip.height - after.height) // 2))
+    # 2) 2프레임 애니 → 공유 팔레트 도트화 → 스프라이트시트 + 메타데이터
+    sheet_meta = None
+    if src1.exists():
+        f0, f1 = OUT / "anim_0.png", OUT / "anim_1.png"
+        pr = pipeline.pixelize_pair(src0, src1, f0, f1, target_height=th, colors=24, outline=True)
+        print("pair    :", pr["size"], "공유색", pr["shared_palette_colors"])
+        sr = pipeline.build_spritesheet([str(f0), str(f1)], OUT / "spritesheet.png", columns=2, cell_padding=1)
+        sheet_meta = sr["metadata"]
+        print("sheet   :", sr["sheet_size"], "메타", Path(sr["metadata"]).name)
+
+    # 3) before/after 비교 스트립 (원본 vs plain vs outline vs pico8, 모두 동일 배율 nearest 업스케일)
+    factor = 5
+    panels = [
+        ("source", Image.open(src0).convert("RGBA").resize((th * factor, th * factor), Image.LANCZOS)),
+        ("quantize", nearest_upscale(dot_plain, factor)),
+        ("+ outline", nearest_upscale(dot_outline, factor)),
+        ("pico-8 snap", nearest_upscale(dot_pico, factor)),
+    ]
+    gap = 18
+    pw = max(p.width for _, p in panels)
+    ph = max(p.height for _, p in panels)
+    total_w = pw * len(panels) + gap * (len(panels) - 1)
+    strip = Image.new("RGBA", (total_w, ph + 26), (246, 246, 249, 255))
+    x = 0
+    for name, p in panels:
+        strip.alpha_composite(p, (x + (pw - p.width) // 2, 26 + (ph - p.height) // 2))
+        strip.alpha_composite(label(name, pw), (x, 2))
+        x += pw + gap
     cmp = OUT / "before_after.png"
     strip.save(cmp)
     print("비교 스트립:", cmp)
