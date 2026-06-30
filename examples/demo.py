@@ -41,12 +41,12 @@ def main() -> None:
 
     th = 56  # 도트 높이
 
-    # 1) 단일 프레임: 팔레트 양자화 vs 아웃라인 vs 큐레이션 팔레트 스냅
-    dot_plain = OUT / "dot_plain.png"
+    # 1) 단일 프레임: 양자화+아웃라인 vs 큐레이션 팔레트 스냅(OKLab + 디더)
     dot_outline = OUT / "dot_outline.png"
+    dot_edg = OUT / "dot_edg32.png"
     dot_pico = OUT / "dot_pico8.png"
-    print("plain   :", pipeline.pixelize(src0, dot_plain, target_height=th, colors=24)["size"])
     print("outline :", pipeline.pixelize(src0, dot_outline, target_height=th, colors=24, outline=True)["size"])
+    print("edg32   :", pipeline.pixelize(src0, dot_edg, target_height=th, snap_palette="edg32", outline=True)["palette"])
     print("pico8   :", pipeline.pixelize(src0, dot_pico, target_height=th, snap_palette="pico8", outline=True)["palette"])
 
     # 2) 2프레임 애니 → 공유 팔레트 도트화 → 스프라이트시트 + 메타데이터
@@ -63,9 +63,9 @@ def main() -> None:
     factor = 5
     panels = [
         ("source", Image.open(src0).convert("RGBA").resize((th * factor, th * factor), Image.LANCZOS)),
-        ("quantize", nearest_upscale(dot_plain, factor)),
-        ("+ outline", nearest_upscale(dot_outline, factor)),
-        ("pico-8 snap", nearest_upscale(dot_pico, factor)),
+        ("pixelize + outline", nearest_upscale(dot_outline, factor)),
+        ("EDG32 snap (OKLab)", nearest_upscale(dot_edg, factor)),
+        ("PICO-8 snap (OKLab)", nearest_upscale(dot_pico, factor)),
     ]
     gap = 18
     pw = max(p.width for _, p in panels)

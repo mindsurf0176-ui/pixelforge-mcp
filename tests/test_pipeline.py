@@ -159,3 +159,24 @@ def test_batch_pixelize_processes_folder(tmp_path: Path) -> None:
 def test_list_palettes_nonempty() -> None:
     p = palettes.list_palettes()
     assert "pico8" in p and p["pico8"] == 16
+
+
+def test_oklab_snap_keeps_hue_not_drift() -> None:
+    # 순수 빨강은 보라(파랑 우세)보다 주황(빨강 우세)에 매핑돼야 한다(지각 거리).
+    red = Image.new("RGBA", (4, 4), (220, 30, 30, 255))
+    pal = [(255, 140, 0), (60, 60, 200)]  # 주황 vs 파랑
+    out = color.snap_to_palette(red, pal)
+    assert out.getpixel((0, 0))[:3] == (255, 140, 0)
+
+
+def test_dither_stays_within_palette(tmp_path: Path) -> None:
+    src, dst = tmp_path / "in.png", tmp_path / "out.png"
+    # 그라데이션
+    img = Image.new("RGBA", (32, 32), (0, 0, 0, 255))
+    for x in range(32):
+        for y in range(32):
+            img.putpixel((x, y), (x * 8, y * 8, 100, 255))
+    img.save(src)
+    pipeline.snap_to_palette(src, dst, "edg32", dither=True)
+    pal = set(palettes.get_palette("edg32"))
+    assert _colors(Image.open(dst)) <= pal

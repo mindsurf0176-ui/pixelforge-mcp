@@ -106,7 +106,7 @@ def pixelize(
 
     if snap_palette:
         pal = palettes.get_palette(snap_palette)
-        small = color.snap_to_palette(small, pal)
+        small = color.snap_to_palette(small, pal, dither=dither)
         small = color.hard_alpha(small, 128)
         used_colors = snap_palette
     else:
@@ -251,13 +251,13 @@ def extract_palette(src: str | Path, colors: int = 16, swatch: str | Path | None
     return {"colors": hexes, "count": len(hexes), "swatch": swatch_path}
 
 
-def snap_to_palette(src: str | Path, dst: str | Path, palette: str) -> dict:
-    """이미지를 큐레이션 팔레트(pico8/sweetie16/db16/edg32)로 스냅."""
+def snap_to_palette(src: str | Path, dst: str | Path, palette: str, dither: bool = False) -> dict:
+    """이미지를 큐레이션 팔레트(pico8/sweetie16/db16/edg32)로 스냅(OKLab 최근접)."""
     img = _load(src)
     pal = palettes.get_palette(palette)
-    out = color.snap_to_palette(img, pal)
+    out = color.snap_to_palette(img, pal, dither=dither)
     out.save(dst)
-    return {"output": str(dst), "palette": palette, "colors": len(pal)}
+    return {"output": str(dst), "palette": palette, "colors": len(pal), "dither": dither}
 
 
 def batch_pixelize(src_dir: str | Path, dst_dir: str | Path, pattern: str = "*.png", **kwargs) -> dict:

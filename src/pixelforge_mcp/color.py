@@ -23,6 +23,29 @@ def linear_to_srgb(c: np.ndarray) -> np.ndarray:
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * (c ** (1 / 2.4)) - 0.055)
 
 
+def linear_to_oklab(lin: np.ndarray) -> np.ndarray:
+    """선형광 RGB(...,3) → OKLab(...,3). 지각적으로 균일한 색 거리용.
+
+    OKLab 에서의 유클리드 거리는 '사람이 보기에 비슷한 색'과 잘 맞아, 빨강이
+    보라로 매핑되는 식의 색상 드리프트를 막는다.
+    """
+    r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
+    l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
+    m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
+    s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
+    l_, m_, s_ = np.cbrt(l), np.cbrt(m), np.cbrt(s)
+    return np.stack([
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    ], axis=-1)
+
+
+def srgb_to_oklab(srgb: np.ndarray) -> np.ndarray:
+    """sRGB(0..1) → OKLab."""
+    return linear_to_oklab(srgb_to_linear(srgb))
+
+
 def to_float_rgba(img: Image.Image) -> np.ndarray:
     """PIL 이미지를 float32 RGBA 배열(H,W,4) 0..1 로."""
     return np.asarray(img.convert("RGBA"), dtype=np.float32) / 255.0
@@ -161,22 +184,55 @@ def extract_palette(img: Image.Image, colors: int) -> list[tuple[int, int, int]]
     return [(raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2]) for i in used]
 
 
-def snap_to_palette(img: Image.Image, palette: list[tuple[int, int, int]]) -> Image.Image:
-    """각 픽셀을 고정 팔레트의 최근접 색으로 매핑(선형광 거리 기준).
+def _nearest_oklab(pixels_lab: np.ndarray, pal_lab: np.ndarray) -> np.ndarray:
+    """OKLab 픽셀들(N,3)에 대해 팔레트(K,3) 최근접 인덱스(N,)."""
+    d = ((pixels_lab[:, None, :] - pal_lab[None, :, :]) ** 2).sum(axis=2)
+    return d.argmin(axis=1)
+
+
+def snap_to_palette(
+    img: Image.Image,
+    palette: list[tuple[int, int, int]],
+    dither: bool = False,
+) -> Image.Image:
+    """각 픽셀을 고정 팔레트의 최근접 색으로 매핑(OKLab 지각 거리 기준).
 
     프로젝트 공통 팔레트로 여러 에셋을 통일할 때 사용(아트 코히어런스).
+    선형 RGB 거리 대신 OKLab 을 써서 색상 드리프트(빨강→보라)를 막는다.
+    dither=True 면 Floyd-Steinberg 오차확산으로 그라데이션의 띠/노이즈를 완화.
     """
     if not palette:
         return img.convert("RGBA")
     arr = to_float_rgba(img)
-    rgb_lin = srgb_to_linear(arr[..., :3])
     a = arr[..., 3]
+    pal_srgb = np.array(palette, dtype=np.float32) / 255.0
+    pal_lin = srgb_to_linear(pal_srgb)
+    pal_lab = linear_to_oklab(pal_lin)
+    pal_u8 = np.array(palette, dtype=np.uint8)
 
-    pal = srgb_to_linear(np.array(palette, dtype=np.float32) / 255.0)  # (K,3)
-    flat = rgb_lin.reshape(-1, 3)
-    # 최근접 팔레트 인덱스 (제곱 유클리드, 선형광)
-    d = ((flat[:, None, :] - pal[None, :, :]) ** 2).sum(axis=2)
-    idx = d.argmin(axis=1).reshape(rgb_lin.shape[:2])
-    out_rgb = (np.array(palette, dtype=np.uint8)[idx]).astype(np.uint8)
+    if not dither:
+        lab = linear_to_oklab(srgb_to_linear(arr[..., :3])).reshape(-1, 3)
+        idx = _nearest_oklab(lab, pal_lab).reshape(arr.shape[:2])
+        out_rgb = pal_u8[idx]
+    else:
+        # 선형광에서 오차확산, 색 선택은 OKLab 최근접
+        work = srgb_to_linear(arr[..., :3]).astype(np.float32).copy()
+        h, w = work.shape[:2]
+        out_rgb = np.zeros((h, w, 3), dtype=np.uint8)
+        for y in range(h):
+            for x in range(w):
+                old = work[y, x]
+                k = int(_nearest_oklab(linear_to_oklab(old[None, :]), pal_lab)[0])
+                out_rgb[y, x] = pal_u8[k]
+                err = old - pal_lin[k]
+                if x + 1 < w:
+                    work[y, x + 1] += err * (7 / 16)
+                if y + 1 < h:
+                    if x > 0:
+                        work[y + 1, x - 1] += err * (3 / 16)
+                    work[y + 1, x] += err * (5 / 16)
+                    if x + 1 < w:
+                        work[y + 1, x + 1] += err * (1 / 16)
+
     out = np.dstack([out_rgb, (a * 255).round().astype(np.uint8)])
     return Image.fromarray(out, "RGBA")

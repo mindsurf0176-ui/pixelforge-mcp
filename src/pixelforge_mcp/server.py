@@ -147,15 +147,16 @@ def extract_palette(src: str, colors: int = 16, swatch: str | None = None) -> di
 
 
 @mcp.tool()
-def snap_to_palette(src: str, dst: str, palette: str) -> dict:
-    """이미지를 큐레이션 팔레트로 스냅(아트 코히어런스).
+def snap_to_palette(src: str, dst: str, palette: str, dither: bool = False) -> dict:
+    """이미지를 큐레이션 팔레트로 스냅(OKLab 지각 거리, 아트 코히어런스).
 
     Args:
         src: 입력 이미지 경로.
         dst: 출력 경로.
         palette: 팔레트 이름(pico8/sweetie16/db16/edg32). list_palettes 로 확인.
+        dither: Floyd-Steinberg 디더링으로 그라데이션 띠/노이즈 완화.
     """
-    return pipeline.snap_to_palette(src, dst, palette=palette)
+    return pipeline.snap_to_palette(src, dst, palette=palette, dither=dither)
 
 
 @mcp.tool()
