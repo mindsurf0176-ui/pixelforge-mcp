@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pixelforge": {
+      "command": "uv",
+      "args": ["--directory", "/absolute/path/to/pixelforge-mcp", "run", "pixelforge-mcp"]
+    }
+  }
+}

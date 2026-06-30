@@ -1,0 +1,30 @@
+[project]
+name = "pixelforge-mcp"
+version = "0.1.0"
+description = "게임 픽셀아트 에셋 파이프라인을 노출하는 MCP 서버 — AI 일러스트를 인게임 도트 스프라이트로 자동 변환"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Minseo Lee", email = "plug0915@gmail.com" }]
+keywords = ["mcp", "pixel-art", "game-art", "asset-pipeline", "automation", "tool-use"]
+dependencies = [
+    "mcp>=1.2.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+pixelforge-mcp = "pixelforge_mcp.server:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pixelforge_mcp"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
