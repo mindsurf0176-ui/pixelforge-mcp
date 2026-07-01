@@ -338,6 +338,44 @@ def test_rig_save_load_roundtrip(tmp_path: Path) -> None:
     assert res["frames"] == 6
 
 
+def test_humanoid_template_two_segment_limbs() -> None:
+    from pixelforge_mcp import rig
+    r = rig.humanoid_side_template()
+    # 2관절: 팔꿈치/무릎 관절 존재
+    for j in ("el_f", "el_b", "kn_f", "kn_b"):
+        assert j in r["skeleton"]
+    assert set(r["clips"]) >= {"idle", "walk", "run", "punch"}
+
+
+def test_humanoid_run_distinct_from_walk() -> None:
+    from pixelforge_mcp import rig
+    r = rig.humanoid_side_template()
+    canvas = tuple(r["canvas"])
+    walk = rig.render_clip(r, r["clips"]["walk"], 6, canvas)
+    run = rig.render_clip(r, r["clips"]["run"], 6, canvas)
+    # 같은 위상이라도 run 포즈가 walk 와 다름(더 큰 스트라이드/린)
+    assert (np.asarray(walk[1].convert("RGBA")) != np.asarray(run[1].convert("RGBA"))).any()
+
+
+def test_export_rig_kit_writes_contract(tmp_path: Path) -> None:
+    res = pipeline.export_rig_kit(tmp_path / "kit", character="test hero", kind="humanoid")
+    assert Path(res["rig_file"]).exists()
+    assert Path(res["layout_guide"]).exists()
+    assert Path(res["prompts"]).exists()
+    assert (tmp_path / "kit" / "torso.png").exists()
+    prompts = Path(res["prompts"]).read_text()
+    assert "test hero" in prompts and "pivot" in prompts
+    # 킷의 rig.json 으로 바로 애니 렌더 가능
+    r = pipeline.animate_rig(res["rig_file"], tmp_path / "out", clip="run", frames=6)
+    assert r["frames"] == 6
+
+
+def test_animate_rig_humanoid_builtin(tmp_path: Path) -> None:
+    r = pipeline.animate_rig("humanoid", tmp_path / "walk", clip="walk", frames=8)
+    assert r["frames"] == 8
+    assert set(r["clips_available"]) >= {"idle", "walk", "run", "punch"}
+
+
 def test_rig_keyframe_interpolation_loops() -> None:
     from pixelforge_mcp import rig
     track = [[0, 0], [0.5, 10], [1, 0]]

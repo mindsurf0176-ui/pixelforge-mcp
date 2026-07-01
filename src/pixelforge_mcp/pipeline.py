@@ -516,11 +516,50 @@ def load_rig(path: str | Path) -> dict:
     return spec
 
 
+_BUILTIN_RIGS = {"biped": _rig.biped_template, "humanoid": _rig.humanoid_side_template}
+
+
 def create_demo_rig(out_dir: str | Path) -> dict:
     """빌트인 2족 캐릭터 리그(파트+스켈레톤+walk/idle/wave)를 디스크에 저장(시작 템플릿)."""
     out_dir = Path(out_dir)
     rig = _rig.biped_template()
     return save_rig(rig, out_dir / "rig.json")
+
+
+def export_rig_kit(out_dir: str | Path, character: str = "a character", kind: str = "humanoid") -> dict:
+    """리그 킷(계약서) 저장 — rig.json + 파츠 PNG + 배치 가이드 + 생성 프롬프트 + README.
+
+    아티스트/AI 가 이 규격(파츠 슬롯·크기·피벗)에 맞춰 아트만 그리거나 생성하면
+    리그가 자동으로 물린다. '리깅용 스프라이트를 처음부터 규격에 맞게 뽑는' 워크플로우.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if kind not in _BUILTIN_RIGS:
+        raise KeyError(f"kind '{kind}' 없음. 사용 가능: {', '.join(_BUILTIN_RIGS)}")
+    rig = _BUILTIN_RIGS[kind]()
+
+    save_rig(rig, out_dir / "rig.json")
+    _rig.render_rig_guide(rig).save(out_dir / "layout_guide.png")
+    prompts = _rig.part_prompts(rig, character)
+
+    lines = [f"# {kind} 리그 킷 — {character}", "",
+             "이 규격에 맞춰 각 파츠를 그리거나 생성해 `rig.json` 옆 PNG 를 교체하면,",
+             "`animate_rig` 이 그대로 walk/run/idle/attack 을 렌더한다.",
+             "", "## 파츠 슬롯 (layout_guide.png 참고)", ""]
+    for name, prompt in prompts.items():
+        lines.append(f"### {name}\n{prompt}\n")
+    lines += ["## 사용", "```", f"# 파츠 PNG 교체 후",
+              f"animate_rig('{out_dir}/rig.json', out_dir, clip='walk')", "```"]
+    (out_dir / "prompts.md").write_text("\n".join(lines))
+
+    return {
+        "kit_dir": str(out_dir),
+        "rig_file": str(out_dir / "rig.json"),
+        "layout_guide": str(out_dir / "layout_guide.png"),
+        "prompts": str(out_dir / "prompts.md"),
+        "parts": list(rig["parts"]),
+        "clips": list(rig["clips"]),
+    }
 
 
 def animate_rig(
@@ -540,8 +579,8 @@ def animate_rig(
     clip: 리그에 정의된 클립 이름(빌트인은 walk/idle/wave).
     출력 = 프레임 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF.
     """
-    if isinstance(rig, str) and rig == "biped":
-        rig = _rig.biped_template()
+    if isinstance(rig, str) and rig in _BUILTIN_RIGS:
+        rig = _BUILTIN_RIGS[rig]()
     elif isinstance(rig, (str, Path)):
         rig = load_rig(rig)
 

@@ -17,16 +17,22 @@ AI 생성 일러스트를 **인게임 도트 스프라이트로 변환**하는 �
 ### 애니메이션 — 컷아웃 스켈레탈 리깅 (진짜 프레임 애니)
 
 <p>
-  <img src="examples/sample/anim_rig_walk.gif" width="150" alt="walk cycle">
-  <img src="examples/sample/anim_rig_idle.gif" width="150" alt="idle">
-  <img src="examples/sample/anim_rig_wave.gif" width="150" alt="wave">
+  <img src="examples/sample/anim_humanoid_walk.gif" width="150" alt="walk cycle">
+  <img src="examples/sample/anim_humanoid_run.gif" width="150" alt="run cycle">
+  <img src="examples/sample/anim_humanoid_punch.gif" width="150" alt="punch">
 </p>
 
-*캐릭터를 파트(몸통·머리·팔·다리)로 나눠 부모-자식 관절 트리(FK)에 붙이고, 관절 회전을 키프레임으로 돌려 **프레임마다 서로 다른 포즈**를 합성한다 — Spine/DragonBones/Godot Cutout 과 같은 방식. 한 장을 흔드는 워프가 아니라, 실제 팔다리가 움직이는 걷기·대기·손흔들기 사이클. 결정적·오프라인. `create_demo_rig` 로 빌트인 2족 템플릿(파트 PNG + 스켈레톤 + walk/idle/wave 클립)을 뽑아 `rig.json` 을 편집(파트 교체·키프레임)하면 커스텀 캐릭터를 만들 수 있다. `uv run python examples/rig_demo.py` 로 재생성.*
+*캐릭터를 파트(몸통·머리·상완·하완·허벅지·정강이)로 나눠 부모-자식 관절 트리(FK)에 붙이고, 관절 회전을 키프레임으로 돌려 **프레임마다 서로 다른 포즈**를 합성한다 — Spine/DragonBones/Godot Cutout 방식. 2관절 팔다리라 **무릎·팔꿈치가 굽는 진짜 gait**(걷기·달리기·펀치). 한 장을 흔드는 워프가 아님. 결정적·오프라인. `uv run python examples/rig_demo.py` 로 재생성.*
 
-**프레임 조립** — 포즈 프레임이 이미 있으면(아티스트·AI 생성) `assemble_animation` 이 N 프레임을 공통 스케일·단일 팔레트로 맞춰(깜빡임 방지) 스프라이트시트+타이밍JSON+GIF 로 조립한다.
+**리그 킷(계약서) — 리깅용 아트를 규격에 맞게 뽑기.** 사후에 완성 스프라이트를 자르는 건 항상 타협이라, 처음부터 리깅용으로 그리는 게 정답. `export_rig_kit` 은 **배치 가이드 + 파츠별 생성 프롬프트 + rig.json** 을 뱉는다. 아티스트/AI 가 이 규격(슬롯·크기·피벗)에 맞춰 아트만 그리거나 생성해 PNG 를 교체하면 `animate_rig` 이 walk/run/idle/punch 를 자동 렌더한다.
 
-**절차적 juice**(보조) — `animate` 는 정적 스프라이트 한 장에 결정적 변형(bob/breathe/sway/wave/hop/pulse)을 얹어 가벼운 idle 움직임을 만든다. 진짜 캐릭터 애니가 아니라 살아있는 느낌용 보조 툴.
+<img src="examples/sample/rig_kit_guide.png" width="220" alt="rig layout guide">
+
+*배치 가이드: 각 파츠 슬롯의 위치·크기 + 피벗(빨간 점). 이 규격대로 그리면 리그가 자동으로 물린다.*
+
+**프레임 조립** — 포즈 프레임이 이미 있으면(아티스트·AI 생성) `assemble_animation` 이 N 프레임을 공통 스케일·단일 팔레트로 맞춰(깜빡임 방지) 스프라이트시트+타이밍JSON+GIF 로 조립한다. `pixelize=False` 면 이미 도트인 프레임을 색 보존해 팩만.
+
+**절차적 juice**(보조) — `animate` 는 정적 스프라이트 한 장에 결정적 변형(bob/breathe/sway/hop/pulse)을 얹어 가벼운 idle 움직임을 만든다. 진짜 캐릭터 애니가 아니라 살아있는 느낌용 보조 툴.
 
 ## 왜 MCP 인가
 
@@ -53,13 +59,14 @@ AI 생성 일러스트를 **인게임 도트 스프라이트로 변환**하는 �
 - **잠긴 공통 팔레트**(`build_palette` → `palette=` 인자) — 캐릭터 키아트에서 프로젝트 팔레트를 뽑아 전체 에셋셋에 강제. 수백 개 에셋의 색 일관성을 자동 유지.
 - **스프라이트시트 + JSON 메타데이터** — 프레임 좌표를 엔진 임포트용으로 함께 출력.
 
-## 제공 툴 (17종)
+## 제공 툴 (18종)
 
 | 툴 | 하는 일 |
 |---|---|
 | `pixelize` | 일러 → 고품질 도트 스프라이트 (감마보정 다운스케일 + OKLab k-means + 실루엣 정리 + selout 아웃라인, 옵션: 팔레트 잠금·인덱스 PNG·업스케일) |
 | `animate_rig` | **컷아웃 스켈레탈 리그로 진짜 프레임 애니** (걷기/공격 등 실제 팔다리 움직임) → 프레임+시트+타이밍JSON+GIF |
 | `create_demo_rig` | 빌트인 2족 리그(파트+스켈레톤+walk/idle/wave)를 저장 (저작 시작 템플릿) |
+| `export_rig_kit` | **리깅용 아트 제작 킷** — 배치 가이드 + 파츠 생성 프롬프트 + rig.json (규격에 맞춰 아트만 뽑으면 리그 자동) |
 | `assemble_animation` | 여러 포즈 프레임 → 공유 팔레트·공통 스케일로 애니 조립 (시트+GIF) |
 | `animate` | 정적 스프라이트에 절차적 juice (bob/breathe/sway/hop/pulse) — idle 보조용 |
 | `list_motions` | 절차적 juice 모션 목록/설명 |
@@ -79,7 +86,7 @@ AI 생성 일러스트를 **인게임 도트 스프라이트로 변환**하는 �
 
 ```bash
 uv sync                 # 의존성 설치 (mcp, pillow, numpy)
-uv run --extra dev pytest -q   # 테스트 33종
+uv run --extra dev pytest -q   # 테스트 38종
 uv run pixelforge-mcp   # MCP 서버 실행 (stdio)
 ```
 
@@ -107,12 +114,12 @@ uv run pixelforge-mcp   # MCP 서버 실행 (stdio)
 - `color.py` — 색 공간/리샘플링 코어 (감마, 프리멀티플라이 리샘플, OKLab, k-means 양자화, 실루엣 정리, selout 아웃라인, 팔레트 추출/스냅). 품질의 핵심.
 - `palettes.py` — 큐레이션 레트로 팔레트 (PICO-8 / Sweetie16 / DB16 / EDG32).
 - `export.py` — 인덱스 PNG / `.gpl` / `.hex` / 스와치 export, 팔레트 스펙 해석.
-- `rig.py` — 컷아웃 스켈레탈 애니 엔진(FK 관절 트리 + 키프레임 + 파트 회전 합성) + 빌트인 2족 템플릿.
+- `rig.py` — 컷아웃 스켈레탈 애니 엔진(FK 관절 트리 + 키프레임 + 파트 회전 합성) + 빌트인 템플릿(2관절 휴머노이드/단순 2족) + 배치 가이드·프롬프트 생성.
 - `animate.py` — 절차적 juice 리그(bob/breathe/sway/wave/hop/pulse) + 루프 GIF 렌더.
 - `pipeline.py` — 위를 조합한 **순수 함수** (MCP 비의존, 단위 테스트 대상).
 - `server.py` — FastMCP 로 파이프라인을 툴로 노출하는 얇은 래퍼.
 
-코어/파이프라인/서버 분리 덕분에 MCP 런타임 없이 직접 실행·테스트할 수 있고, CLI·CI 에서도 재사용됩니다. 테스트 33종(색 왕복, k-means vs median-cut 오차, 실루엣 정리, 인덱스 PNG 왕복, 잠긴 팔레트 배치 일관성, 애니 프레임/GIF/타이밍, 컷아웃 리그 워크사이클 등)으로 커버.
+코어/파이프라인/서버 분리 덕분에 MCP 런타임 없이 직접 실행·테스트할 수 있고, CLI·CI 에서도 재사용됩니다. 테스트 38종(색 왕복, k-means vs median-cut 오차, 실루엣 정리, 인덱스 PNG 왕복, 잠긴 팔레트 배치 일관성, 애니 프레임/GIF/타이밍, 컷아웃 2관절 워크/런 등)으로 커버.
 
 ## 라이선스
 

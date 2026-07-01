@@ -30,17 +30,17 @@ def filmstrip(frames, title, dst, f=4):
 
 
 def main() -> None:
-    r = rig.biped_template()
+    r = rig.humanoid_side_template()
     canvas = tuple(r["canvas"])
-    rig.render_frame(r, {"tracks": {}}, 0.0, canvas).resize(
-        (canvas[0] * 5, canvas[1] * 5), Image.NEAREST).save(OUT / "rig_restpose.png")
+    # 배치 가이드(계약서)
+    rig.render_rig_guide(r, scale=6).save(OUT / "rig_kit_guide.png")
 
-    for name, clip in r["clips"].items():
-        n = 12 if name != "idle" else 8
-        frames = rig.render_clip(r, clip, n, canvas)
-        animmod.render_gif(frames, str(OUT / f"anim_rig_{name}.gif"), fps=clip["fps"], upscale=4)
-        filmstrip(frames, f"{name} (cutout rig)", OUT / f"anim_rig_{name}_strip.png")
-        print(f"{name:5s} → anim_rig_{name}.gif ({n} frames)")
+    for name in ("walk", "run", "punch", "idle"):
+        clip = r["clips"][name]
+        frames = rig.render_clip(r, clip, 8, canvas)
+        animmod.render_gif(frames, str(OUT / f"anim_humanoid_{name}.gif"), fps=clip["fps"], upscale=4)
+        filmstrip(frames, f"{name} (cutout rig)", OUT / f"anim_humanoid_{name}_strip.png")
+        print(f"{name:5s} → anim_humanoid_{name}.gif")
 
 
 if __name__ == "__main__":

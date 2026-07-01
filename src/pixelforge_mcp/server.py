@@ -332,9 +332,9 @@ def animate_rig(
     개별 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF. 절차적 워프가 아닌 진짜 애니.
 
     Args:
-        rig: rig.json 경로, 또는 "biped"(빌트인 2족 템플릿).
+        rig: rig.json 경로, 또는 빌트인 "humanoid"(2관절 walk/run/idle/punch) / "biped"(walk/idle/wave).
         out_dir: 출력 폴더.
-        clip: 클립 이름(빌트인: walk/idle/wave).
+        clip: 클립 이름.
         frames: 렌더할 프레임 수.
         fps: 프레임레이트(0이면 클립 기본값).
         palette: 잠긴 팔레트(builtin 또는 .gpl/.hex 경로).
@@ -359,6 +359,23 @@ def create_demo_rig(out_dir: str) -> dict:
         out_dir: 리그를 저장할 폴더.
     """
     return pipeline.create_demo_rig(out_dir)
+
+
+@mcp.tool()
+def export_rig_kit(out_dir: str, character: str = "a character", kind: str = "humanoid") -> dict:
+    """리깅용 스프라이트 제작 킷(계약서)을 저장 — 아트를 규격에 맞춰 뽑기 위한 것.
+
+    rig.json + 파츠 PNG + **배치 가이드(layout_guide.png)** + **파츠별 생성 프롬프트
+    (prompts.md)** + README 를 출력. 아티스트/AI 가 이 규격(파츠 슬롯·크기·피벗)에
+    맞춰 아트만 그리거나 생성해 PNG 를 교체하면 animate_rig 이 walk/run/idle/attack 을
+    자동 렌더한다. "리깅에 맞게 처음부터 스프라이트를 뽑는" 워크플로우의 핵심.
+
+    Args:
+        out_dir: 킷을 저장할 폴더.
+        character: 프롬프트에 넣을 캐릭터 묘사(예: "red-haired sniper in dark coat").
+        kind: 리그 종류 — "humanoid"(옆모습 2관절) 또는 "biped"(단순 2족).
+    """
+    return pipeline.export_rig_kit(out_dir, character=character, kind=kind)
 
 
 @mcp.tool()
