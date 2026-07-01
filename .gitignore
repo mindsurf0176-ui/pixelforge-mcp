@@ -8,3 +8,4 @@ build/
 .DS_Store
 # 작업 산출물
 examples/out/
+examples/sample/set_*.png

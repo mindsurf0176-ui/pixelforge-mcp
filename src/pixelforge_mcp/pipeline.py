@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import color, palettes
+from . import color, export, palettes
 
 
 def _load(path: str | Path) -> Image.Image:
@@ -82,14 +82,20 @@ def pixelize(
     dither: bool = False,
     outline: bool = False,
     outline_width: int = 1,
+    outline_style: str = "selout",
     clean: bool = True,
-    snap_palette: str | None = None,
+    palette: str | None = None,
+    indexed: bool = False,
     upscale: int = 1,
 ) -> dict:
     """일러스트를 고품질 도트 스프라이트로 변환.
 
-    파이프라인: autocrop → 감마보정 선형광 다운스케일 → 팔레트 양자화 또는
-    고정 팔레트 스냅 → 하드 알파 → (옵션) 고립픽셀 정리 / 아웃라인 / nearest 업스케일.
+    파이프라인: autocrop → 감마보정 선형광 다운스케일 → 하드 알파 → 실루엣 정리 →
+    OKLab k-means 양자화(또는 고정 팔레트 스냅) → (옵션) selout 아웃라인 →
+    (옵션) 인덱스 PNG / nearest 업스케일.
+
+    palette: None=이미지별 k-means / builtin 이름(pico8 등) / .gpl·.hex 파일 경로.
+    indexed: 인덱스 컬러 PNG 로 저장(Aseprite/엔진 표준, upscale 미적용).
     """
     img = _load(src)
     bbox = img.getchannel("A").getbbox()
@@ -106,31 +112,26 @@ def pixelize(
     if clean:
         small = color.clean_silhouette(small, despeckle=True, fill_holes=True)
 
-    dither_strength = 0.06 if dither else 0.0
-    if snap_palette:
-        pal = palettes.get_palette(snap_palette)
+    pal = export.resolve_palette(palette)
+    if pal is not None:
         small = color.snap_to_palette(small, pal, dither=dither)
         small = color.hard_alpha(small, 128)
-        used_colors = snap_palette
+        used = palette
     else:
-        small = color.quantize_oklab(small, colors=colors, dither=dither_strength)
-        used_colors = colors
+        small = color.quantize_oklab(small, colors=colors, dither=0.06 if dither else 0.0)
+        used = colors
 
     if outline:
-        small = color.add_outline(small, width=outline_width)
-    if upscale > 1:
-        small = small.resize(
-            (small.width * upscale, small.height * upscale), Image.NEAREST
-        )
+        small = color.add_outline(small, width=outline_width, style=outline_style)
 
+    if indexed:
+        info = export.save_indexed_png(small, dst)
+        return {"output": str(dst), "size": small.size, "palette": used, "outline": outline, "indexed": True, "colors": info["colors"]}
+
+    if upscale > 1:
+        small = small.resize((small.width * upscale, small.height * upscale), Image.NEAREST)
     small.save(dst)
-    return {
-        "output": str(dst),
-        "size": small.size,
-        "palette": used_colors,
-        "outline": outline,
-        "upscale": upscale,
-    }
+    return {"output": str(dst), "size": small.size, "palette": used, "outline": outline, "upscale": upscale}
 
 
 def pixelize_pair(
@@ -141,6 +142,8 @@ def pixelize_pair(
     target_height: int = 64,
     colors: int = 24,
     outline: bool = False,
+    outline_style: str = "selout",
+    indexed: bool = False,
 ) -> dict:
     """2프레임 애니를 공통 스케일·공유 팔레트로 함께 도트화(깜빡임 방지).
 
@@ -166,10 +169,14 @@ def pixelize_pair(
     q0 = color.hard_alpha(color.snap_to_palette(s0, shared))
     q1 = color.hard_alpha(color.snap_to_palette(s1, shared))
     if outline:
-        q0, q1 = color.add_outline(q0), color.add_outline(q1)
+        q0, q1 = color.add_outline(q0, style=outline_style), color.add_outline(q1, style=outline_style)
 
-    q0.save(dst0)
-    q1.save(dst1)
+    if indexed:
+        export.save_indexed_png(q0, dst0, shared)
+        export.save_indexed_png(q1, dst1, shared)
+    else:
+        q0.save(dst0)
+        q1.save(dst1)
     return {"outputs": [str(dst0), str(dst1)], "size": q0.size, "shared_palette_colors": len(shared)}
 
 
@@ -261,7 +268,11 @@ def snap_to_palette(src: str | Path, dst: str | Path, palette: str, dither: bool
 
 
 def batch_pixelize(src_dir: str | Path, dst_dir: str | Path, pattern: str = "*.png", **kwargs) -> dict:
-    """폴더 전체를 동일 설정으로 픽셀화(아트 일관성). pixelize 인자 그대로 전달."""
+    """폴더 전체를 동일 설정으로 픽셀화(아트 일관성). pixelize 인자 그대로 전달.
+
+    palette 에 잠긴 팔레트(.gpl/.hex/builtin)를 주면 캐릭터셋 전체가 정확히 같은
+    색을 공유한다 — 스튜디오에서 에셋 일관성을 유지하는 정석 워크플로우.
+    """
     src_dir, dst_dir = Path(src_dir), Path(dst_dir)
     dst_dir.mkdir(parents=True, exist_ok=True)
     results = []
@@ -273,3 +284,45 @@ def batch_pixelize(src_dir: str | Path, dst_dir: str | Path, pattern: str = "*.p
         except Exception as e:  # noqa: BLE001
             results.append({"input": f.name, "error": str(e)})
     return {"processed": len(results), "output_dir": str(dst_dir), "items": results}
+
+
+def build_palette(
+    sources: list[str],
+    out: str | Path,
+    colors: int = 16,
+    swatch: str | Path | None = None,
+) -> dict:
+    """여러 레퍼런스 이미지에서 잠긴 공통 팔레트를 만든다(OKLab k-means) → .gpl/.hex 저장.
+
+    캐릭터 키아트 몇 장을 넣어 프로젝트 팔레트를 뽑고, batch_pixelize/pixelize 의
+    palette 인자로 그 파일을 넘겨 모든 에셋을 정확히 같은 색으로 통일하는 용도.
+    """
+    imgs = [_load(s) for s in sources if Path(s).exists()]
+    if not imgs:
+        raise ValueError("유효한 소스 이미지가 없음")
+
+    # 모든 소스를 한 캔버스에 이어붙여 통합 k-means
+    tw = max(i.width for i in imgs)
+    total_h = sum(i.height for i in imgs)
+    canvas = Image.new("RGBA", (tw, total_h), (0, 0, 0, 0))
+    y = 0
+    for i in imgs:
+        canvas.alpha_composite(i, (0, y))
+        y += i.height
+    pal = color.extract_palette_kmeans(canvas, colors)
+
+    out = Path(out)
+    if out.suffix.lower() == ".hex":
+        export.write_hex(pal, out)
+    else:
+        out = out.with_suffix(".gpl")
+        export.write_gpl(pal, out, name=out.stem)
+    result = {"palette_file": str(out), "colors": len(pal), "hex": ["%02X%02X%02X" % c for c in pal]}
+    if swatch:
+        result["swatch"] = export.write_swatch_png(pal, swatch)
+    return result
+
+
+def export_palette(src: str | Path, out: str | Path, colors: int = 16) -> dict:
+    """단일 이미지에서 팔레트를 추출해 .gpl/.hex 로 저장."""
+    return build_palette([str(src)], out, colors=colors)

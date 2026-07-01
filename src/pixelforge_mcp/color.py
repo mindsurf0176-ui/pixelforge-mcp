@@ -255,35 +255,60 @@ def add_outline(
     color: tuple[int, int, int] | None = None,
     width: int = 1,
     diagonal: bool = True,
+    style: str = "selout",
+    darken: float = 0.45,
 ) -> Image.Image:
-    """피사체 바깥쪽에 균일 아웃라인을 두른다.
+    """피사체 바깥쪽에 아웃라인을 두른다.
 
-    볼드 아웃라인은 도트 스프라이트가 '게임 캐릭터'로 읽히게 하는 핵심 요소.
-    color 가 None 이면 이미지에서 가장 어두운 불투명 색을 골라(코히어런트) 사용.
+    - style="solid": 단색 아웃라인. color=None 이면 이미지에서 가장 어두운 색 자동 선택.
+    - style="selout": 선택적 아웃라인 — 각 테두리 픽셀을 '맞닿은 실루엣 색을 어둡게'
+      칠한다(OKLab 에서 명도만 낮춰 색상 유지). 프로 스프라이트의 특징으로, 균일
+      검정보다 훨씬 자연스럽고 캐릭터의 색감을 살린다.
+
     캔버스가 부족하면 width 만큼 패딩을 추가한다.
     """
     pad = width
     base = Image.new("RGBA", (img.width + pad * 2, img.height + pad * 2), (0, 0, 0, 0))
     base.alpha_composite(img.convert("RGBA"), (pad, pad))
-    arr = np.asarray(base).copy()
-    rgb = arr[..., :3].astype(np.float32)
+    arr = np.array(base)
     a = arr[..., 3]
     mask = a > 0
-
-    if color is None:
-        opaque = rgb[mask]
-        if len(opaque):
-            lum = opaque @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-            color = tuple(int(v) for v in opaque[int(np.argmin(lum))])
-        else:
-            color = (0, 0, 0)
 
     grown = mask.copy()
     for _ in range(width):
         grown = _dilate(grown, diagonal=diagonal)
     border = grown & ~mask
-    arr[border, 0], arr[border, 1], arr[border, 2] = color
-    arr[border, 3] = 255
+
+    if style == "selout":
+        h, w = mask.shape
+        rgb = arr[..., :3].astype(np.float32)
+        offsets = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+        ys, xs = np.where(border)
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            acc = []
+            for dy, dx in offsets:
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h and 0 <= nx < w and mask[ny, nx]:
+                    acc.append(rgb[ny, nx])
+            if not acc:
+                continue
+            avg = np.mean(acc, axis=0) / 255.0
+            lab = srgb_to_oklab(avg[None, :])[0]
+            lab[0] *= darken  # 명도만 낮춰 색상/채도 유지
+            out = np.clip(linear_to_srgb(oklab_to_linear(lab[None, :])[0]), 0, 1)
+            arr[y, x, :3] = (out * 255).round().astype(np.uint8)
+            arr[y, x, 3] = 255
+    else:
+        if color is None:
+            opaque = arr[..., :3].astype(np.float32)[mask]
+            if len(opaque):
+                lum = opaque @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+                color = tuple(int(v) for v in opaque[int(np.argmin(lum))])
+            else:
+                color = (0, 0, 0)
+        arr[border, 0], arr[border, 1], arr[border, 2] = color
+        arr[border, 3] = 255
+
     return Image.fromarray(arr, "RGBA")
 
 

@@ -85,13 +85,69 @@ def test_pixelize_outline_adds_dark_border(tmp_path: Path) -> None:
     assert outlined["size"][0] >= plain["size"][0]
 
 
-def test_pixelize_snap_palette_limits_colors(tmp_path: Path) -> None:
+def test_pixelize_palette_limits_colors(tmp_path: Path) -> None:
     src, cut, dst = tmp_path / "in.png", tmp_path / "cut.png", tmp_path / "out.png"
     _make_subject(src)
     pipeline.remove_background_floodfill(src, cut, feather=0)
-    pipeline.pixelize(cut, dst, target_height=40, snap_palette="pico8")
+    pipeline.pixelize(cut, dst, target_height=40, palette="pico8")
     pal = set(palettes.get_palette("pico8"))
     assert _colors(Image.open(dst)) <= pal  # 전부 팔레트 안의 색
+
+
+def test_pixelize_indexed_png_roundtrips(tmp_path: Path) -> None:
+    from pixelforge_mcp import export
+    src, cut, dst = tmp_path / "in.png", tmp_path / "cut.png", tmp_path / "out.png"
+    _make_subject(src)
+    pipeline.remove_background_floodfill(src, cut, feather=0)
+    res = pipeline.pixelize(cut, dst, target_height=32, colors=8, indexed=True)
+    assert res["indexed"] is True
+    reop = Image.open(dst)
+    assert reop.mode == "P"                       # 인덱스 컬러
+    assert reop.info.get("transparency") == 0     # 투명 인덱스 보존
+    # RGBA 로 되돌려도 투명/색 유지
+    rgba = reop.convert("RGBA")
+    assert (np.asarray(rgba)[..., 3] == 0).any()
+
+
+def test_build_palette_writes_gpl_and_roundtrips(tmp_path: Path) -> None:
+    from pixelforge_mcp import export
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    _make_subject(a, bg=(0, 0, 0, 0))
+    _make_subject(b, bg=(0, 0, 0, 0))
+    gpl = tmp_path / "proj.gpl"
+    res = pipeline.build_palette([str(a), str(b)], gpl, colors=6)
+    assert Path(res["palette_file"]).exists()
+    pal = export.read_gpl(gpl)
+    assert 0 < len(pal) <= 6
+    assert all(len(c) == 3 for c in pal)
+
+
+def test_locked_palette_across_batch(tmp_path: Path) -> None:
+    # 잠긴 팔레트로 배치 처리 → 모든 결과가 정확히 같은 팔레트 색만 사용
+    from pixelforge_mcp import export
+    srcd, dstd = tmp_path / "src", tmp_path / "dst"
+    srcd.mkdir()
+    for i in range(3):
+        _make_subject(srcd / f"c{i}.png", bg=(0, 0, 0, 0))
+    gpl = tmp_path / "locked.gpl"
+    pipeline.build_palette([str(p) for p in srcd.glob("*.png")], gpl, colors=6)
+    pipeline.batch_pixelize(srcd, dstd, target_height=24, palette=str(gpl))
+    locked = set(export.read_gpl(gpl))
+    for out in dstd.glob("*.png"):
+        assert _colors(Image.open(out)) <= locked
+
+
+def test_selout_outline_uses_darkened_edge_colors(tmp_path: Path) -> None:
+    # selout 아웃라인은 순수 검정 단색이 아니라 여러 어두운 색을 쓴다
+    img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((6, 6, 16, 16), fill=(220, 60, 60, 255))
+    d.rectangle((6, 6, 16, 10), fill=(60, 120, 220, 255))
+    out = color.add_outline(img, style="selout")
+    arr = np.asarray(out)
+    border_before = np.asarray(img)
+    # 원본엔 없던 새 색(어두운 테두리)이 추가됐는지
+    assert len(_colors(out)) > len(_colors(img))
 
 
 def test_pixelize_pair_shared_size(tmp_path: Path) -> None:
