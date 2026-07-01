@@ -39,34 +39,34 @@ def main() -> None:
         print(f"입력 없음: {src0}. 경로를 인자로 주거나 examples/sample/source0.png 를 두세요.")
         return
 
-    th = 56  # 도트 높이
+    th = 64  # 도트 높이
 
-    # 1) 단일 프레임: 양자화+아웃라인 vs 큐레이션 팔레트 스냅(OKLab + 디더)
-    dot_outline = OUT / "dot_outline.png"
-    dot_edg = OUT / "dot_edg32.png"
-    dot_pico = OUT / "dot_pico8.png"
-    print("outline :", pipeline.pixelize(src0, dot_outline, target_height=th, colors=24, outline=True)["size"])
-    print("edg32   :", pipeline.pixelize(src0, dot_edg, target_height=th, snap_palette="edg32", outline=True)["palette"])
-    print("pico8   :", pipeline.pixelize(src0, dot_pico, target_height=th, snap_palette="pico8", outline=True)["palette"])
+    # 실제 파이프라인: 배경제거 → 감마보정 픽셀화 + 아웃라인 → 여러 스프라이트 해상도
+    dot32 = OUT / "dot_32.png"
+    dot64 = OUT / "dot_64.png"
+    print("32px :", pipeline.pixelize(src0, dot32, target_height=32, colors=20, outline=True)["size"])
+    print("64px :", pipeline.pixelize(src0, dot64, target_height=th, colors=28, outline=True)["size"])
 
-    # 2) 2프레임 애니 → 공유 팔레트 도트화 → 스프라이트시트 + 메타데이터
-    sheet_meta = None
+    # 2프레임 애니 → 공유 팔레트 도트화 → 스프라이트시트 + JSON 메타데이터
+    sheet_img = None
     if src1.exists():
         f0, f1 = OUT / "anim_0.png", OUT / "anim_1.png"
-        pr = pipeline.pixelize_pair(src0, src1, f0, f1, target_height=th, colors=24, outline=True)
-        print("pair    :", pr["size"], "공유색", pr["shared_palette_colors"])
+        pr = pipeline.pixelize_pair(src0, src1, f0, f1, target_height=th, colors=28, outline=True)
+        print("pair :", pr["size"], "공유색", pr["shared_palette_colors"])
         sr = pipeline.build_spritesheet([str(f0), str(f1)], OUT / "spritesheet.png", columns=2, cell_padding=1)
-        sheet_meta = sr["metadata"]
-        print("sheet   :", sr["sheet_size"], "메타", Path(sr["metadata"]).name)
+        sheet_img = OUT / "spritesheet.png"
+        print("sheet:", sr["sheet_size"], "메타", Path(sr["metadata"]).name)
 
-    # 3) before/after 비교 스트립 (원본 vs plain vs outline vs pico8, 모두 동일 배율 nearest 업스케일)
+    # 쇼케이스: 원본(1024px) → 32px 스프라이트 → 64px 스프라이트 (동일 배율 nearest)
     factor = 5
     panels = [
-        ("source", Image.open(src0).convert("RGBA").resize((th * factor, th * factor), Image.LANCZOS)),
-        ("pixelize + outline", nearest_upscale(dot_outline, factor)),
-        ("EDG32 snap (OKLab)", nearest_upscale(dot_edg, factor)),
-        ("PICO-8 snap (OKLab)", nearest_upscale(dot_pico, factor)),
+        ("source (1024px)", Image.open(src0).convert("RGBA").resize((th * factor, th * factor), Image.LANCZOS)),
+        ("32px sprite", nearest_upscale(dot32, factor)),
+        ("64px sprite + outline", nearest_upscale(dot64, factor)),
     ]
+    if sheet_img:
+        panels.append(("2-frame spritesheet", nearest_upscale(sheet_img, factor // 2 + 1)))
+
     gap = 18
     pw = max(p.width for _, p in panels)
     ph = max(p.height for _, p in panels)
@@ -79,7 +79,7 @@ def main() -> None:
         x += pw + gap
     cmp = OUT / "before_after.png"
     strip.save(cmp)
-    print("비교 스트립:", cmp)
+    print("쇼케이스:", cmp)
 
 
 if __name__ == "__main__":

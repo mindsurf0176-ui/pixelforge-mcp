@@ -6,7 +6,7 @@ AI 생성 일러스트를 **인게임 도트 스프라이트로 변환**하는 �
 
 ![before / after](examples/sample/before_after.png)
 
-*왼쪽부터: 입력 일러스트(1024px) · 감마보정 픽셀화+아웃라인(56px, 24색) · EDG32 32색 스냅 · PICO-8 16색 스냅. 팔레트 스냅은 OKLab 지각 거리라 색상 드리프트가 없다. 전부 동일 배율 nearest 업스케일. `uv run python examples/demo.py` 로 재생성.*
+*왼쪽부터: 입력 일러스트(1024px) · 32px 스프라이트 · 64px 스프라이트+아웃라인 · 2프레임 스프라이트시트. 전부 동일 배율 nearest 업스케일. `uv run python examples/demo.py` 로 재생성.*
 
 ## 왜 MCP 인가
 
