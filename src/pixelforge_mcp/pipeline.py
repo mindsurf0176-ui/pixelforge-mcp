@@ -425,44 +425,59 @@ def assemble_animation(
     indexed: bool = False,
     gif: bool = True,
     gif_upscale: int = 4,
+    pixelize: bool = True,
+    palette: str | None = None,
 ) -> dict:
-    """여러 포즈 프레임(아티스트/AI 생성)을 공유 팔레트·공통 스케일로 도트화해 애니로 조립.
+    """여러 포즈 프레임(아티스트/AI 생성)을 공유 팔레트·공통 스케일로 애니로 조립.
 
-    N 프레임을 공통 bbox 스케일로 맞추고 단일 OKLab k-means 팔레트를 공유(깜빡임 방지)
-    → 개별 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF.
+    N 프레임을 공통 bbox 로 정렬하고 단일 팔레트를 공유(깜빡임 방지) → 개별 PNG +
+    스프라이트시트 + 타이밍 JSON + 루프 GIF.
+
+    pixelize=True(기본): 일러스트 프레임을 target_height 로 감마보정 다운스케일 +
+      OKLab k-means 팔레트 + (옵션)selout 아웃라인. (256px 일러 → 게임 스프라이트)
+    pixelize=False: 이미 도트인 프레임을 원해상도로 정렬·팩만(재픽셀화·아웃라인 없음).
+      palette 를 주면 그 팔레트로 스냅해 통일, 없으면 색 그대로 유지.
     """
     imgs = [_load(s) for s in frame_sources if Path(s).exists()]
     if len(imgs) < 2:
         raise ValueError("최소 2개 프레임 필요")
 
-    # 공통 bbox 로 크롭 → 공통 스케일
-    boxes = [im.getchannel("A").getbbox() for im in imgs]
-    boxes = [b for b in boxes if b]
+    # 공통 bbox 로 크롭(정렬)
+    boxes = [b for b in (im.getchannel("A").getbbox() for im in imgs) if b]
     if boxes:
-        left = min(b[0] for b in boxes)
-        top = min(b[1] for b in boxes)
-        right = max(b[2] for b in boxes)
-        bottom = max(b[3] for b in boxes)
-        imgs = [im.crop((left, top, right, bottom)) for im in imgs]
+        box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+               max(b[2] for b in boxes), max(b[3] for b in boxes))
+        imgs = [im.crop(box) for im in imgs]
 
-    w, h = imgs[0].size
-    tw = max(1, round(w * (target_height / h)))
-    smalls = [color.clean_silhouette(color.hard_alpha(color.resize_linear_premult(im, (tw, target_height)))) for im in imgs]
+    if pixelize:
+        w, h = imgs[0].size
+        tw = max(1, round(w * (target_height / h)))
+        smalls = [color.clean_silhouette(color.hard_alpha(color.resize_linear_premult(im, (tw, target_height)))) for im in imgs]
+        pal = export.resolve_palette(palette)
+        if pal is None:
+            combo = Image.new("RGBA", (tw * len(smalls), target_height), (0, 0, 0, 0))
+            for i, s in enumerate(smalls):
+                combo.alpha_composite(s, (i * tw, 0))
+            pal = color.extract_palette_kmeans(combo, colors)
+        frames_list = []
+        for s in smalls:
+            q = color.hard_alpha(color.snap_to_palette(s, pal))
+            if outline:
+                q = color.add_outline(q, style="selout")
+            frames_list.append(q)
+        shared_n = len(pal)
+    else:
+        # 이미 도트: 원해상도 유지, 필요 시에만 팔레트 스냅
+        pal = export.resolve_palette(palette)
+        frames_list = []
+        for im in imgs:
+            f = color.hard_alpha(im, 128)
+            if pal is not None:
+                f = color.hard_alpha(color.snap_to_palette(f, pal))
+            frames_list.append(f)
+        shared_n = len(pal) if pal else None
 
-    # 전체 프레임 합쳐 공유 팔레트
-    combo = Image.new("RGBA", (tw * len(smalls), target_height), (0, 0, 0, 0))
-    for i, s in enumerate(smalls):
-        combo.alpha_composite(s, (i * tw, 0))
-    shared = color.extract_palette_kmeans(combo, colors)
-
-    frames_list = []
-    for s in smalls:
-        q = color.hard_alpha(color.snap_to_palette(s, shared))
-        if outline:
-            q = color.add_outline(q, style="selout")
-        frames_list.append(q)
-
-    # 아웃라인으로 캔버스 크기가 달라질 수 있어 최대 크기로 통일
+    # 캔버스 크기 통일(중앙 정렬)
     W = max(f.width for f in frames_list)
     H = max(f.height for f in frames_list)
     norm = []
@@ -472,7 +487,7 @@ def assemble_animation(
         norm.append(c)
 
     res = _write_anim_bundle(norm, Path(out_dir), fps, "assembled", indexed, gif, gif_upscale)
-    res["shared_palette_colors"] = len(shared)
+    res["shared_palette_colors"] = shared_n
     return res
 
 

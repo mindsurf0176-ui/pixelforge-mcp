@@ -266,6 +266,29 @@ def test_assemble_animation_shared_palette(tmp_path: Path) -> None:
     assert Path(res["gif"]).exists()
 
 
+def test_assemble_animation_pixelize_false_preserves_colors(tmp_path: Path) -> None:
+    # 이미 도트인 프레임: 재픽셀화 없이 색 보존
+    paths = []
+    palette_used = {(200, 40, 40), (40, 120, 200), (30, 30, 30)}
+    for i in range(3):
+        p = tmp_path / f"f{i}.png"
+        img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.rectangle((4, 4 + i, 12, 18), fill=(200, 40, 40, 255))
+        d.rectangle((12, 6, 20, 16 - i), fill=(40, 120, 200, 255))
+        d.rectangle((6, 18, 10, 22), fill=(30, 30, 30, 255))
+        img.save(p)
+        paths.append(str(p))
+    out = tmp_path / "anim"
+    res = pipeline.assemble_animation(paths, out, fps=10, pixelize=False)
+    assert res["frames"] == 3
+    # 색이 원본 그대로(재양자화 안 함)
+    got = set()
+    for f in sorted(out.glob("frame_*.png")):
+        got |= _colors(Image.open(f))
+    assert got <= palette_used
+
+
 def test_list_motions_has_core_set() -> None:
     from pixelforge_mcp import animate as anim
     m = anim.motions()
