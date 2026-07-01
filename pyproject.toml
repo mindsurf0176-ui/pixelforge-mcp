@@ -5,7 +5,7 @@ description = "게임 픽셀아트 에셋 파이프라인을 노출하는 MCP �
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Minseo Lee", email = "plug0915@gmail.com" }]
+authors = [{ name = "Minseo Lee", email = "mindsurf0176@gmail.com" }]
 keywords = ["mcp", "pixel-art", "game-art", "asset-pipeline", "automation", "tool-use"]
 dependencies = [
     "mcp>=1.2.0",
