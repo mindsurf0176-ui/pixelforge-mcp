@@ -273,6 +273,57 @@ def test_list_motions_has_core_set() -> None:
         assert name in m
 
 
+# --- cutout rig (real skeletal animation) ---
+
+def test_biped_template_has_parts_skeleton_clips() -> None:
+    from pixelforge_mcp import rig
+    r = rig.biped_template()
+    assert set(r["parts"]) >= {"torso", "head", "arm_l", "arm_r", "leg_l", "leg_r"}
+    assert "root" in r["skeleton"]
+    assert set(r["clips"]) >= {"walk", "idle", "wave"}
+    assert all("_image" in p for p in r["parts"].values())
+
+
+def test_rig_walk_frames_are_distinct_poses(tmp_path: Path) -> None:
+    from pixelforge_mcp import rig
+    r = rig.biped_template()
+    frames = rig.render_clip(r, r["clips"]["walk"], 8, tuple(r["canvas"]))
+    a = np.asarray(frames[0].convert("RGBA"))
+    b = np.asarray(frames[2].convert("RGBA"))  # 다른 스텝 위상
+    diff = (a != b).any(-1).sum()
+    assert diff > 30  # 팔다리가 실제로 움직여 프레임이 달라짐
+
+
+def test_animate_rig_bundle_and_clips(tmp_path: Path) -> None:
+    out = tmp_path / "walk"
+    res = pipeline.animate_rig("biped", out, clip="walk", frames=10, fps=12)
+    assert res["frames"] == 10
+    assert set(res["clips_available"]) >= {"walk", "idle", "wave"}
+    assert len(list(out.glob("frame_*.png"))) == 10
+    assert Path(res["gif"]).exists()
+    import json
+    meta = json.loads(Path(res["metadata"]).read_text())
+    assert meta["animation"]["loop"] is True
+
+
+def test_rig_save_load_roundtrip(tmp_path: Path) -> None:
+    sr = pipeline.create_demo_rig(tmp_path / "rig")
+    assert Path(sr["rig_file"]).exists()
+    assert (tmp_path / "rig" / "torso.png").exists()
+    # 로드한 리그로 렌더 가능
+    res = pipeline.animate_rig(sr["rig_file"], tmp_path / "out", clip="idle", frames=6)
+    assert res["frames"] == 6
+
+
+def test_rig_keyframe_interpolation_loops() -> None:
+    from pixelforge_mcp import rig
+    track = [[0, 0], [0.5, 10], [1, 0]]
+    assert rig._sample(track, 0.0) == 0
+    assert rig._sample(track, 0.5) == 10
+    assert abs(rig._sample(track, 0.25) - 5) < 1e-6
+    assert abs(rig._sample(track, 1.0) - 0) < 1e-6  # 루프 경계
+
+
 def test_oklab_roundtrip() -> None:
     # 임의 선형 RGB → OKLab → 선형 RGB 왕복 오차 작아야 함
     rng = np.random.default_rng(0)

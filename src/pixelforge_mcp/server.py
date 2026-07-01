@@ -310,6 +310,53 @@ def assemble_animation(
 
 
 @mcp.tool()
+def animate_rig(
+    rig: str,
+    out_dir: str,
+    clip: str = "walk",
+    frames: int = 12,
+    fps: int = 0,
+    palette: str | None = None,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """컷아웃 스켈레탈 리그로 진짜 프레임별 포즈 애니를 렌더(걷기/공격 등 실제 팔다리 움직임).
+
+    파트(몸통·팔·다리)를 뼈에 붙여 관절 회전을 키프레임으로 돌린 프레임들을 합성 →
+    개별 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF. 절차적 워프가 아닌 진짜 애니.
+
+    Args:
+        rig: rig.json 경로, 또는 "biped"(빌트인 2족 템플릿).
+        out_dir: 출력 폴더.
+        clip: 클립 이름(빌트인: walk/idle/wave).
+        frames: 렌더할 프레임 수.
+        fps: 프레임레이트(0이면 클립 기본값).
+        palette: 잠긴 팔레트(builtin 또는 .gpl/.hex 경로).
+        indexed: 인덱스 PNG 저장 여부.
+        gif: 루프 GIF 생성 여부.
+        gif_upscale: GIF 업스케일 배율.
+    """
+    return pipeline.animate_rig(
+        rig, out_dir, clip=clip, frames=frames, fps=fps or None,
+        palette=palette, indexed=indexed, gif=gif, gif_upscale=gif_upscale,
+    )
+
+
+@mcp.tool()
+def create_demo_rig(out_dir: str) -> dict:
+    """빌트인 2족 캐릭터 리그(파트 PNG + 스켈레톤 + walk/idle/wave 클립)를 디스크에 저장.
+
+    사용자 리그 저작의 시작 템플릿이자 컷아웃 애니 데모. 외부 에셋 불필요.
+    저장된 rig.json 을 편집(파트 교체·스켈레톤·클립 키프레임)해 커스텀 캐릭터를 만들 수 있다.
+
+    Args:
+        out_dir: 리그를 저장할 폴더.
+    """
+    return pipeline.create_demo_rig(out_dir)
+
+
+@mcp.tool()
 def list_motions() -> dict:
     """절차적 애니 모션 목록과 설명."""
     return {

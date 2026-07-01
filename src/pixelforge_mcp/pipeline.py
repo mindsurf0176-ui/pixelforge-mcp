@@ -15,6 +15,7 @@ from PIL import Image
 
 from . import animate as _animate
 from . import color, export, palettes
+from . import rig as _rig
 
 
 def _load(path: str | Path) -> Image.Image:
@@ -472,4 +473,79 @@ def assemble_animation(
 
     res = _write_anim_bundle(norm, Path(out_dir), fps, "assembled", indexed, gif, gif_upscale)
     res["shared_palette_colors"] = len(shared)
+    return res
+
+
+# ---------- 컷아웃 스켈레탈 애니메이션 ----------
+
+def save_rig(rig: dict, path: str | Path) -> dict:
+    """리그를 JSON + 파트 PNG 로 저장(사용자 저작/버전관리 가능)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    spec = {"canvas": rig.get("canvas", [64, 64]), "parts": {}, "skeleton": rig["skeleton"],
+            "clips": rig.get("clips", {})}
+    for name, p in rig["parts"].items():
+        img = p.get("_image")
+        if img is not None:
+            img.save(path.parent / p["image"])
+        spec["parts"][name] = {k: v for k, v in p.items() if k != "_image"}
+    path.write_text(json.dumps(spec, indent=2, ensure_ascii=False))
+    return {"rig_file": str(path), "parts": list(spec["parts"]), "clips": list(spec["clips"])}
+
+
+def load_rig(path: str | Path) -> dict:
+    """JSON 리그를 읽고 파트 이미지를 로드('_image' 채움)."""
+    path = Path(path)
+    spec = json.loads(path.read_text())
+    _rig.load_part_images(spec, lambda rel: Image.open(path.parent / rel))
+    return spec
+
+
+def create_demo_rig(out_dir: str | Path) -> dict:
+    """빌트인 2족 캐릭터 리그(파트+스켈레톤+walk/idle/wave)를 디스크에 저장(시작 템플릿)."""
+    out_dir = Path(out_dir)
+    rig = _rig.biped_template()
+    return save_rig(rig, out_dir / "rig.json")
+
+
+def animate_rig(
+    rig: str | Path | dict,
+    out_dir: str | Path,
+    clip: str = "walk",
+    frames: int = 12,
+    fps: int | None = None,
+    palette: str | None = None,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """컷아웃 리그로 실제 프레임별 포즈 애니를 렌더(진짜 애니메이션).
+
+    rig: 리그 dict, 또는 rig.json 경로, 또는 "biped"(빌트인 템플릿).
+    clip: 리그에 정의된 클립 이름(빌트인은 walk/idle/wave).
+    출력 = 프레임 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF.
+    """
+    if isinstance(rig, str) and rig == "biped":
+        rig = _rig.biped_template()
+    elif isinstance(rig, (str, Path)):
+        rig = load_rig(rig)
+
+    canvas = tuple(rig.get("canvas", [64, 64]))
+    if clip not in rig.get("clips", {}):
+        raise KeyError(f"클립 '{clip}' 없음. 사용 가능: {', '.join(rig.get('clips', {}))}")
+    clip_def = rig["clips"][clip]
+    fps = fps or clip_def.get("fps", 12)
+
+    frames_list = _rig.render_clip(rig, clip_def, frames, canvas)
+    pal = export.resolve_palette(palette)
+    cleaned = []
+    for f in frames_list:
+        f = color.hard_alpha(f, 128)
+        if pal is not None:
+            f = color.hard_alpha(color.snap_to_palette(f, pal), 128)
+        cleaned.append(f)
+
+    res = _write_anim_bundle(cleaned, Path(out_dir), fps, f"rig:{clip}", indexed, gif, gif_upscale)
+    res["clip"] = clip
+    res["clips_available"] = list(rig.get("clips", {}))
     return res
