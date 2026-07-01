@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from . import animate as _animate
 from . import color, export, palettes
 
 
@@ -74,6 +75,44 @@ def remove_background_floodfill(
     return {"output": str(dst), "cleared_pixels": int(bg.sum()), "total_pixels": w * h}
 
 
+def render_sprite(
+    src: str | Path | Image.Image,
+    target_height: int = 64,
+    colors: int = 24,
+    dither: bool = False,
+    outline: bool = False,
+    outline_width: int = 1,
+    outline_style: str = "selout",
+    clean: bool = True,
+    palette: str | None = None,
+) -> Image.Image:
+    """픽셀화 코어 — 파일 저장 없이 스프라이트 PIL 이미지를 반환(애니 등에서 재사용)."""
+    img = src if isinstance(src, Image.Image) else _load(src)
+    img = img.convert("RGBA")
+    bbox = img.getchannel("A").getbbox()
+    if bbox:
+        img = img.crop(bbox)
+    w, h = img.size
+    if h == 0 or w == 0:
+        raise ValueError("빈 이미지")
+    target_w = max(1, round(w * (target_height / h)))
+
+    small = color.resize_linear_premult(img, (target_w, target_height))
+    small = color.hard_alpha(small, threshold=128)
+    if clean:
+        small = color.clean_silhouette(small, despeckle=True, fill_holes=True)
+
+    pal = export.resolve_palette(palette)
+    if pal is not None:
+        small = color.hard_alpha(color.snap_to_palette(small, pal, dither=dither), 128)
+    else:
+        small = color.quantize_oklab(small, colors=colors, dither=0.06 if dither else 0.0)
+
+    if outline:
+        small = color.add_outline(small, width=outline_width, style=outline_style)
+    return small
+
+
 def pixelize(
     src: str | Path,
     dst: str | Path,
@@ -97,32 +136,12 @@ def pixelize(
     palette: None=이미지별 k-means / builtin 이름(pico8 등) / .gpl·.hex 파일 경로.
     indexed: 인덱스 컬러 PNG 로 저장(Aseprite/엔진 표준, upscale 미적용).
     """
-    img = _load(src)
-    bbox = img.getchannel("A").getbbox()
-    if bbox:
-        img = img.crop(bbox)
-
-    w, h = img.size
-    if h == 0 or w == 0:
-        raise ValueError("빈 이미지")
-    target_w = max(1, round(w * (target_height / h)))
-
-    small = color.resize_linear_premult(img, (target_w, target_height))
-    small = color.hard_alpha(small, threshold=128)
-    if clean:
-        small = color.clean_silhouette(small, despeckle=True, fill_holes=True)
-
-    pal = export.resolve_palette(palette)
-    if pal is not None:
-        small = color.snap_to_palette(small, pal, dither=dither)
-        small = color.hard_alpha(small, 128)
-        used = palette
-    else:
-        small = color.quantize_oklab(small, colors=colors, dither=0.06 if dither else 0.0)
-        used = colors
-
-    if outline:
-        small = color.add_outline(small, width=outline_width, style=outline_style)
+    small = render_sprite(
+        src, target_height=target_height, colors=colors, dither=dither,
+        outline=outline, outline_width=outline_width, outline_style=outline_style,
+        clean=clean, palette=palette,
+    )
+    used = palette if palette is not None else colors
 
     if indexed:
         info = export.save_indexed_png(small, dst)
@@ -326,3 +345,131 @@ def build_palette(
 def export_palette(src: str | Path, out: str | Path, colors: int = 16) -> dict:
     """단일 이미지에서 팔레트를 추출해 .gpl/.hex 로 저장."""
     return build_palette([str(src)], out, colors=colors)
+
+
+def _write_anim_bundle(frames: list[Image.Image], out_dir: Path, fps: int, motion: str,
+                       indexed: bool, gif: bool, gif_upscale: int) -> dict:
+    """프레임 리스트 → 개별 PNG + 스프라이트시트(+타이밍 JSON) + GIF 미리보기."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shared = _animate.shared_palette(frames)
+    paths = []
+    for i, f in enumerate(frames):
+        p = out_dir / f"frame_{i:02d}.png"
+        if indexed:
+            export.save_indexed_png(f, p, shared)
+        else:
+            f.save(p)
+        paths.append(str(p))
+
+    sr = build_spritesheet(paths, out_dir / "spritesheet.png", columns=len(frames))
+    # 애니 타이밍을 메타데이터에 주입
+    meta_path = Path(sr["metadata"])
+    meta = json.loads(meta_path.read_text())
+    meta["animation"] = {"fps": fps, "loop": True, "motion": motion, "frame_count": len(frames)}
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+
+    result = {
+        "output_dir": str(out_dir),
+        "frames": len(frames),
+        "spritesheet": sr["output"],
+        "metadata": str(meta_path),
+        "fps": fps,
+    }
+    if gif:
+        g = _animate.render_gif(frames, str(out_dir / "preview.gif"), fps=fps, upscale=gif_upscale)
+        result["gif"] = g["output"]
+    return result
+
+
+def animate(
+    src: str | Path,
+    out_dir: str | Path,
+    motion: str = "breathe",
+    frames: int = 8,
+    amplitude: float = 2.0,
+    fps: int = 12,
+    target_height: int = 64,
+    colors: int = 24,
+    outline: bool = True,
+    pixelize_first: bool = True,
+    palette: str | None = None,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """정적 이미지 한 장에서 절차적 루프 애니를 자동 생성.
+
+    pixelize_first=True 면 원본 일러를 먼저 도트 스프라이트로 만든 뒤 리깅한다
+    (1024px 일러 → 애니 스프라이트를 한 번에). motion: breathe/bob/sway/wave/hop/pulse.
+    개별 프레임 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF 를 출력.
+    """
+    if pixelize_first:
+        sprite = render_sprite(src, target_height=target_height, colors=colors,
+                               outline=outline, palette=palette)
+    else:
+        sprite = _load(src)
+    frames_list = _animate.generate_frames(sprite, motion=motion, frames=frames, amplitude=amplitude)
+    res = _write_anim_bundle(frames_list, Path(out_dir), fps, motion, indexed, gif, gif_upscale)
+    res["motion"] = motion
+    return res
+
+
+def assemble_animation(
+    frame_sources: list[str],
+    out_dir: str | Path,
+    fps: int = 12,
+    target_height: int = 64,
+    colors: int = 28,
+    outline: bool = True,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """여러 포즈 프레임(아티스트/AI 생성)을 공유 팔레트·공통 스케일로 도트화해 애니로 조립.
+
+    N 프레임을 공통 bbox 스케일로 맞추고 단일 OKLab k-means 팔레트를 공유(깜빡임 방지)
+    → 개별 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF.
+    """
+    imgs = [_load(s) for s in frame_sources if Path(s).exists()]
+    if len(imgs) < 2:
+        raise ValueError("최소 2개 프레임 필요")
+
+    # 공통 bbox 로 크롭 → 공통 스케일
+    boxes = [im.getchannel("A").getbbox() for im in imgs]
+    boxes = [b for b in boxes if b]
+    if boxes:
+        left = min(b[0] for b in boxes)
+        top = min(b[1] for b in boxes)
+        right = max(b[2] for b in boxes)
+        bottom = max(b[3] for b in boxes)
+        imgs = [im.crop((left, top, right, bottom)) for im in imgs]
+
+    w, h = imgs[0].size
+    tw = max(1, round(w * (target_height / h)))
+    smalls = [color.clean_silhouette(color.hard_alpha(color.resize_linear_premult(im, (tw, target_height)))) for im in imgs]
+
+    # 전체 프레임 합쳐 공유 팔레트
+    combo = Image.new("RGBA", (tw * len(smalls), target_height), (0, 0, 0, 0))
+    for i, s in enumerate(smalls):
+        combo.alpha_composite(s, (i * tw, 0))
+    shared = color.extract_palette_kmeans(combo, colors)
+
+    frames_list = []
+    for s in smalls:
+        q = color.hard_alpha(color.snap_to_palette(s, shared))
+        if outline:
+            q = color.add_outline(q, style="selout")
+        frames_list.append(q)
+
+    # 아웃라인으로 캔버스 크기가 달라질 수 있어 최대 크기로 통일
+    W = max(f.width for f in frames_list)
+    H = max(f.height for f in frames_list)
+    norm = []
+    for f in frames_list:
+        c = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        c.alpha_composite(f, ((W - f.width) // 2, (H - f.height) // 2))
+        norm.append(c)
+
+    res = _write_anim_bundle(norm, Path(out_dir), fps, "assembled", indexed, gif, gif_upscale)
+    res["shared_palette_colors"] = len(shared)
+    return res

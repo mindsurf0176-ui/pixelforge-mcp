@@ -9,3 +9,5 @@ build/
 # 작업 산출물
 examples/out/
 examples/sample/set_*.png
+examples/sample/anim_*/
+examples/sample/*_strip.png

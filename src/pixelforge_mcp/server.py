@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
 
+from . import animate as _animate
 from . import palettes, pipeline
 
 mcp = FastMCP("pixelforge")
@@ -227,6 +228,102 @@ def export_palette(src: str, out: str, colors: int = 16) -> dict:
         colors: 팔레트 색 수.
     """
     return pipeline.export_palette(src, out, colors=colors)
+
+
+@mcp.tool()
+def animate(
+    src: str,
+    out_dir: str,
+    motion: str = "breathe",
+    frames: int = 8,
+    amplitude: float = 2.0,
+    fps: int = 12,
+    target_height: int = 64,
+    colors: int = 24,
+    outline: bool = True,
+    pixelize_first: bool = True,
+    palette: str | None = None,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """정적 이미지 한 장에서 절차적 루프 애니를 자동 생성(추가 아트 불필요).
+
+    개별 프레임 PNG + 스프라이트시트 + 타이밍 JSON + 루프 GIF 미리보기를 출력.
+
+    Args:
+        src: 입력 이미지(일러 또는 이미 픽셀화된 스프라이트).
+        out_dir: 출력 폴더(자동 생성).
+        motion: breathe/bob/float/sway/wave/hop/pulse (list_motions 로 확인).
+        frames: 프레임 수.
+        amplitude: 모션 강도(px 단위 기준).
+        fps: GIF/애니 프레임레이트.
+        target_height: (pixelize_first 시) 도트 높이.
+        colors: (pixelize_first 시) 팔레트 색 수.
+        outline: selout 아웃라인 여부.
+        pixelize_first: True 면 원본을 먼저 도트화 후 리깅(1024px 일러 → 애니 한 번에).
+        palette: 잠긴 팔레트(builtin 또는 .gpl/.hex 경로).
+        indexed: 프레임을 인덱스 PNG 로 저장.
+        gif: 루프 GIF 미리보기 생성 여부.
+        gif_upscale: GIF nearest 업스케일 배율.
+    """
+    return pipeline.animate(
+        src, out_dir, motion=motion, frames=frames, amplitude=amplitude, fps=fps,
+        target_height=target_height, colors=colors, outline=outline,
+        pixelize_first=pixelize_first, palette=palette, indexed=indexed,
+        gif=gif, gif_upscale=gif_upscale,
+    )
+
+
+@mcp.tool()
+def assemble_animation(
+    frame_sources: list[str],
+    out_dir: str,
+    fps: int = 12,
+    target_height: int = 64,
+    colors: int = 28,
+    outline: bool = True,
+    indexed: bool = False,
+    gif: bool = True,
+    gif_upscale: int = 4,
+) -> dict:
+    """여러 포즈 프레임(아티스트/AI 생성)을 공유 팔레트로 도트화해 애니로 조립.
+
+    N 프레임을 공통 스케일·단일 팔레트로 맞춰(깜빡임 방지) 스프라이트시트 +
+    타이밍 JSON + 루프 GIF 로 출력.
+
+    Args:
+        frame_sources: 포즈 프레임 이미지 경로 리스트(순서 = 재생 순서).
+        out_dir: 출력 폴더.
+        fps: 프레임레이트.
+        target_height: 도트 높이.
+        colors: 공유 팔레트 색 수.
+        outline: selout 아웃라인 여부.
+        indexed: 인덱스 PNG 저장 여부.
+        gif: 루프 GIF 생성 여부.
+        gif_upscale: GIF 업스케일 배율.
+    """
+    return pipeline.assemble_animation(
+        frame_sources, out_dir, fps=fps, target_height=target_height, colors=colors,
+        outline=outline, indexed=indexed, gif=gif, gif_upscale=gif_upscale,
+    )
+
+
+@mcp.tool()
+def list_motions() -> dict:
+    """절차적 애니 모션 목록과 설명."""
+    return {
+        "motions": _animate.motions(),
+        "descriptions": {
+            "breathe": "세로 스퀴시앤스트레치(idle 숨쉬기)",
+            "bob": "위아래 부유",
+            "float": "bob 별칭",
+            "sway": "바닥 고정 진자 흔들림",
+            "wave": "행별 사인 변위(망토/불꽃/깃발/날개)",
+            "hop": "스쿼시앤스트레치 점프",
+            "pulse": "중심 확대/축소(픽업/보석 심장박동)",
+        },
+    }
 
 
 def main() -> None:

@@ -217,6 +217,62 @@ def test_list_palettes_nonempty() -> None:
     assert "pico8" in p and p["pico8"] == 16
 
 
+# --- animation ---
+
+def test_animate_generates_frames_sheet_gif(tmp_path: Path) -> None:
+    src = tmp_path / "in.png"
+    _make_subject(src, bg=(0, 0, 0, 0))
+    out = tmp_path / "anim"
+    res = pipeline.animate(src, out, motion="bob", frames=6, amplitude=3, fps=10,
+                           target_height=32, colors=8, pixelize_first=True)
+    assert res["frames"] == 6
+    assert len(list(out.glob("frame_*.png"))) == 6
+    assert Path(res["spritesheet"]).exists()
+    assert Path(res["gif"]).exists()
+    # 타이밍 메타데이터(권위: 개별 PNG/메타 = 6프레임)
+    import json
+    meta = json.loads(Path(res["metadata"]).read_text())
+    assert meta["animation"]["fps"] == 10 and meta["animation"]["loop"] is True
+    assert meta["animation"]["frame_count"] == 6
+    # GIF 은 유효한 애니(연속 중복 프레임은 최적화로 병합될 수 있음)
+    g = Image.open(res["gif"])
+    assert 1 < getattr(g, "n_frames", 1) <= 6
+
+
+def test_animate_frames_actually_differ(tmp_path: Path) -> None:
+    src = tmp_path / "in.png"
+    _make_subject(src, bg=(0, 0, 0, 0))
+    out = tmp_path / "anim"
+    pipeline.animate(src, out, motion="hop", frames=8, amplitude=5, target_height=32, colors=8)
+    fs = sorted(out.glob("frame_*.png"))
+    a = np.asarray(Image.open(fs[0]).convert("RGBA"))
+    b = np.asarray(Image.open(fs[len(fs) // 2]).convert("RGBA"))
+    assert (a != b).any()  # 모션이 실제로 프레임을 바꿈
+
+
+def test_assemble_animation_shared_palette(tmp_path: Path) -> None:
+    # 두 포즈 프레임 → 공유 팔레트로 조립
+    f0, f1 = tmp_path / "f0.png", tmp_path / "f1.png"
+    _make_subject(f0, bg=(0, 0, 0, 0))
+    img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(img)
+    dd.ellipse((84, 74, 180, 170), fill=(60, 180, 90, 255))
+    dd.rectangle((112, 150, 148, 196), fill=(40, 120, 60, 255))
+    img.save(f1)
+    out = tmp_path / "anim"
+    res = pipeline.assemble_animation([str(f0), str(f1)], out, fps=8, target_height=32, colors=8)
+    assert res["frames"] == 2
+    assert res["shared_palette_colors"] <= 8
+    assert Path(res["gif"]).exists()
+
+
+def test_list_motions_has_core_set() -> None:
+    from pixelforge_mcp import animate as anim
+    m = anim.motions()
+    for name in ("breathe", "bob", "sway", "wave", "hop", "pulse"):
+        assert name in m
+
+
 def test_oklab_roundtrip() -> None:
     # 임의 선형 RGB → OKLab → 선형 RGB 왕복 오차 작아야 함
     rng = np.random.default_rng(0)
