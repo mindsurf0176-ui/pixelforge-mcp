@@ -41,9 +41,145 @@ def linear_to_oklab(lin: np.ndarray) -> np.ndarray:
     ], axis=-1)
 
 
+def oklab_to_linear(lab: np.ndarray) -> np.ndarray:
+    """OKLab(...,3) → 선형광 RGB(...,3). k-means 중심을 색으로 되돌릴 때 사용."""
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+    l_ = L + 0.3963377774 * a + 0.2158037573 * b
+    m_ = L - 0.1055613458 * a - 0.0638541728 * b
+    s_ = L - 0.0894841775 * a - 1.2914855480 * b
+    l, m, s = l_ ** 3, m_ ** 3, s_ ** 3
+    return np.stack([
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ], axis=-1)
+
+
 def srgb_to_oklab(srgb: np.ndarray) -> np.ndarray:
     """sRGB(0..1) → OKLab."""
     return linear_to_oklab(srgb_to_linear(srgb))
+
+
+# --- 4x4 Bayer 정렬 디더 매트릭스 (0..1) ---
+_BAYER4 = np.array([
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+], dtype=np.float32) / 16.0
+
+
+def _bayer_offset(shape: tuple[int, int]) -> np.ndarray:
+    h, w = shape
+    tiled = np.tile(_BAYER4, (h // 4 + 1, w // 4 + 1))[:h, :w]
+    return tiled - 0.5  # -0.5..0.5
+
+
+def _kmeans(pts: np.ndarray, k: int, iters: int, seed: int) -> np.ndarray:
+    """OKLab 점들(N,3)에 대해 k-means++ 초기화 + Lloyd 반복 → 중심(k,3)."""
+    rng = np.random.default_rng(seed)
+    n = len(pts)
+    k = min(k, n)
+    # k-means++
+    first = int(rng.integers(n))
+    centers = [pts[first]]
+    d2 = ((pts - centers[0]) ** 2).sum(1)
+    for _ in range(1, k):
+        total = d2.sum()
+        if total <= 0:
+            centers.append(pts[int(rng.integers(n))])
+            continue
+        idx = int(rng.choice(n, p=d2 / total))
+        centers.append(pts[idx])
+        d2 = np.minimum(d2, ((pts - pts[idx]) ** 2).sum(1))
+    C = np.array(centers, dtype=np.float32)
+    # Lloyd
+    for _ in range(iters):
+        d = ((pts[:, None, :] - C[None, :, :]) ** 2).sum(2)
+        assign = d.argmin(1)
+        newC = C.copy()
+        for j in range(len(C)):
+            m = assign == j
+            if m.any():
+                newC[j] = pts[m].mean(0)
+        if np.allclose(newC, C, atol=1e-5):
+            C = newC
+            break
+        C = newC
+    return C
+
+
+def quantize_oklab(
+    img: Image.Image,
+    colors: int,
+    dither: float = 0.0,
+    iters: int = 12,
+    seed: int = 0,
+) -> Image.Image:
+    """OKLab k-means 팔레트 양자화(MEDIANCUT 대비 지각적으로 더 정확한 팔레트).
+
+    dither>0 이면 Bayer 정렬 디더(선형광에서 오프셋)로 밴딩을 완화 — 스프라이트
+    스케일에서 FS 오차확산 같은 컨페티가 아니라 규칙적 패턴으로 들어간다.
+    """
+    arr = to_float_rgba(img)
+    a = arr[..., 3]
+    lin = srgb_to_linear(arr[..., :3])
+    mask = a > 0.5
+    if not mask.any():
+        return img.convert("RGBA")
+
+    lab_pts = linear_to_oklab(lin[mask])
+    centers = _kmeans(lab_pts, colors, iters, seed)
+
+    work = lin.copy()
+    if dither > 0:
+        off = _bayer_offset(lin.shape[:2]) * dither
+        work = np.clip(work + off[..., None], 0.0, 1.0)
+    lab_all = linear_to_oklab(work).reshape(-1, 3)
+    idx = _nearest_oklab(lab_all, centers).reshape(lin.shape[:2])
+
+    pal_srgb = np.clip(linear_to_srgb(oklab_to_linear(centers)), 0, 1)
+    pal_u8 = (pal_srgb * 255).round().astype(np.uint8)
+    out_rgb = pal_u8[idx]
+    out = np.dstack([out_rgb, (a * 255).round().astype(np.uint8)])
+    return Image.fromarray(out, "RGBA")
+
+
+def _ortho_neighbor_count(mask: np.ndarray) -> np.ndarray:
+    c = np.zeros(mask.shape, dtype=np.int8)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        c += np.roll(np.roll(mask, dy, 0), dx, 1).astype(np.int8)
+    return c
+
+
+def clean_silhouette(img: Image.Image, despeckle: bool = True, fill_holes: bool = True) -> Image.Image:
+    """실루엣 정리 — 축소 리샘플이 남기는 튀는 픽셀/재기/1px 구멍을 없앤다.
+
+    '축소한 일러' 티를 지우고 '의도된 도트'로 읽히게 하는 핵심 후처리.
+    - despeckle: 직교 이웃이 1개 이하인 고립/가시 픽셀 제거.
+    - fill_holes: 직교 이웃이 3개 이상인 투명 구멍을 이웃 평균색으로 메움.
+    """
+    arr = np.array(img.convert("RGBA"))
+    if despeckle:
+        a = arr[..., 3] > 0
+        remove = a & (_ortho_neighbor_count(a) <= 1)
+        arr[remove, 3] = 0
+    if fill_holes:
+        a = arr[..., 3] > 0
+        cnt = _ortho_neighbor_count(a)
+        fill = (~a) & (cnt >= 3)
+        ys, xs = np.where(fill)
+        h, w = a.shape
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            acc = []
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h and 0 <= nx < w and arr[ny, nx, 3] > 0:
+                    acc.append(arr[ny, nx, :3])
+            if acc:
+                arr[y, x, :3] = np.mean(acc, axis=0).astype(np.uint8)
+                arr[y, x, 3] = 255
+    return Image.fromarray(arr, "RGBA")
 
 
 def to_float_rgba(img: Image.Image) -> np.ndarray:
@@ -188,6 +324,19 @@ def _nearest_oklab(pixels_lab: np.ndarray, pal_lab: np.ndarray) -> np.ndarray:
     """OKLab 픽셀들(N,3)에 대해 팔레트(K,3) 최근접 인덱스(N,)."""
     d = ((pixels_lab[:, None, :] - pal_lab[None, :, :]) ** 2).sum(axis=2)
     return d.argmin(axis=1)
+
+
+def extract_palette_kmeans(img: Image.Image, colors: int, seed: int = 0) -> list[tuple[int, int, int]]:
+    """OKLab k-means 로 대표 팔레트를 추출(불투명 영역 기준). MEDIANCUT 보다 정확."""
+    arr = to_float_rgba(img)
+    mask = arr[..., 3] > 0.5
+    if not mask.any():
+        return []
+    lin = srgb_to_linear(arr[..., :3])[mask]
+    centers = _kmeans(linear_to_oklab(lin), colors, iters=12, seed=seed)
+    pal_srgb = np.clip(linear_to_srgb(oklab_to_linear(centers)), 0, 1)
+    pal_u8 = (pal_srgb * 255).round().astype(np.uint8)
+    return [tuple(int(v) for v in c) for c in pal_u8]
 
 
 def snap_to_palette(

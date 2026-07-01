@@ -103,18 +103,19 @@ def pixelize(
 
     small = color.resize_linear_premult(img, (target_w, target_height))
     small = color.hard_alpha(small, threshold=128)
+    if clean:
+        small = color.clean_silhouette(small, despeckle=True, fill_holes=True)
 
+    dither_strength = 0.06 if dither else 0.0
     if snap_palette:
         pal = palettes.get_palette(snap_palette)
         small = color.snap_to_palette(small, pal, dither=dither)
         small = color.hard_alpha(small, 128)
         used_colors = snap_palette
     else:
-        small = color.quantize_rgb(small, colors=colors, dither=dither)
+        small = color.quantize_oklab(small, colors=colors, dither=dither_strength)
         used_colors = colors
 
-    if clean:
-        small = color.remove_orphan_pixels(small, min_neighbors=1)
     if outline:
         small = color.add_outline(small, width=outline_width)
     if upscale > 1:
@@ -154,17 +155,16 @@ def pixelize_pair(
 
     w, h = img0.size
     tw = max(1, round(w * (target_height / h)))
-    s0 = color.hard_alpha(color.resize_linear_premult(img0, (tw, target_height)))
-    s1 = color.hard_alpha(color.resize_linear_premult(img1, (tw, target_height)))
+    s0 = color.clean_silhouette(color.hard_alpha(color.resize_linear_premult(img0, (tw, target_height))))
+    s1 = color.clean_silhouette(color.hard_alpha(color.resize_linear_premult(img1, (tw, target_height))))
 
-    # 두 프레임에서 함께 팔레트 추출 → 양쪽에 동일 스냅
+    # 두 프레임을 합쳐 단일 OKLab k-means 팔레트 → 양쪽에 동일 스냅(깜빡임 방지)
     combo = Image.new("RGBA", (tw * 2, target_height), (0, 0, 0, 0))
     combo.alpha_composite(s0, (0, 0))
     combo.alpha_composite(s1, (tw, 0))
-    shared = color.extract_palette(combo, colors)
+    shared = color.extract_palette_kmeans(combo, colors)
     q0 = color.hard_alpha(color.snap_to_palette(s0, shared))
     q1 = color.hard_alpha(color.snap_to_palette(s1, shared))
-    q0, q1 = color.remove_orphan_pixels(q0), color.remove_orphan_pixels(q1)
     if outline:
         q0, q1 = color.add_outline(q0), color.add_outline(q1)
 

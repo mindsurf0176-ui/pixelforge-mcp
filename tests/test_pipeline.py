@@ -41,7 +41,7 @@ def test_resize_linear_premult_keeps_size_and_alpha() -> None:
 def test_hard_alpha_is_binary() -> None:
     img = Image.new("RGBA", (10, 10), (255, 0, 0, 120))
     out = color.hard_alpha(img, threshold=128)
-    alphas = {p[3] for p in out.getdata()}
+    alphas = set(np.unique(np.asarray(out)[..., 3]).tolist())
     assert alphas <= {0, 255}
 
 
@@ -50,7 +50,7 @@ def test_add_outline_grows_and_borders() -> None:
     ImageDraw.Draw(img).rectangle((6, 6, 13, 13), fill=(200, 100, 50, 255))
     out = color.add_outline(img, color=(0, 0, 0), width=1)
     assert out.size == (22, 22)  # 패딩 추가
-    opaque = sum(1 for p in out.getdata() if p[3] > 0)
+    opaque = int((np.asarray(out)[..., 3] > 0).sum())
     assert opaque > 8 * 8  # 테두리만큼 늘어남
 
 
@@ -159,6 +159,50 @@ def test_batch_pixelize_processes_folder(tmp_path: Path) -> None:
 def test_list_palettes_nonempty() -> None:
     p = palettes.list_palettes()
     assert "pico8" in p and p["pico8"] == 16
+
+
+def test_oklab_roundtrip() -> None:
+    # 임의 선형 RGB → OKLab → 선형 RGB 왕복 오차 작아야 함
+    rng = np.random.default_rng(0)
+    lin = rng.random((200, 3)).astype(np.float32)
+    back = color.oklab_to_linear(color.linear_to_oklab(lin))
+    assert np.allclose(lin, back, atol=1e-4)
+
+
+def test_kmeans_quantize_respects_color_budget() -> None:
+    img = Image.new("RGBA", (48, 48), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    for i in range(48):
+        d.line((0, i, 47, i), fill=(i * 5, 200 - i * 3, 120, 255))  # 그라데이션
+    out = color.quantize_oklab(img, colors=6)
+    assert len(_colors(out)) <= 6
+
+
+def test_kmeans_palette_beats_mediancut_on_error() -> None:
+    # OKLab k-means 팔레트가 MEDIANCUT 보다 지각 오차(OKLab) 낮아야 함
+    img = Image.new("RGBA", (40, 40), (0, 0, 0, 255))
+    for x in range(40):
+        for y in range(40):
+            img.putpixel((x, y), (x * 6, y * 6, 128, 255))
+    km = color.quantize_oklab(img, colors=8)
+    mc = color.quantize_rgb(img, colors=8)
+    src_lab = color.srgb_to_oklab(color.to_float_rgba(img)[..., :3])
+    km_lab = color.srgb_to_oklab(color.to_float_rgba(km)[..., :3])
+    mc_lab = color.srgb_to_oklab(color.to_float_rgba(mc)[..., :3])
+    km_err = ((src_lab - km_lab) ** 2).sum()
+    mc_err = ((src_lab - mc_lab) ** 2).sum()
+    assert km_err <= mc_err
+
+
+def test_clean_silhouette_removes_orphans_fills_holes() -> None:
+    img = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rectangle((5, 5, 14, 14), fill=(200, 100, 50, 255))
+    img.putpixel((18, 18), (255, 0, 0, 255))   # 고립 픽셀
+    img.putpixel((9, 9), (0, 0, 0, 0))         # 내부 1px 구멍
+    out = color.clean_silhouette(img)
+    a = np.asarray(out)[..., 3]
+    assert a[18, 18] == 0    # 고립 제거
+    assert a[9, 9] == 255    # 구멍 메움
 
 
 def test_oklab_snap_keeps_hue_not_drift() -> None:
